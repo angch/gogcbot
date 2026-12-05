@@ -1094,6 +1094,143 @@ func (b *Bot) RescanLowRepUsers(ctx context.Context, opts RescanOptions, progres
 	return res, nil
 }
 
+// StartSleeperRescanLoop runs a periodic background rescan of recently joined low-rep users
+// (every 5m for 1h, then every 1h for 24h) to catch sleeper / delayed-profile-edit spammers.
+func (b *Bot) StartSleeperRescanLoop(ctx context.Context) {
+	if b.cfg == nil || !b.cfg.SleeperRescan.Enabled {
+		return
+	}
+	tickInterval := time.Duration(b.cfg.SleeperRescan.FastIntervalMinutes) * time.Minute
+	if tickInterval <= 0 {
+		tickInterval = 5 * time.Minute
+	}
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+
+	log.Printf("[Sleeper Rescan] Started background sleeper rescan loop (fast: %dm for %dh, slow: %dm for %dh)",
+		b.cfg.SleeperRescan.FastIntervalMinutes, b.cfg.SleeperRescan.FastWindowHours,
+		b.cfg.SleeperRescan.SlowIntervalMinutes, b.cfg.SleeperRescan.SlowWindowHours)
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("[Sleeper Rescan] Stopping background sleeper rescan loop...")
+			return
+		case <-ticker.C:
+			if _, err := b.RunSleeperProfileRescan(ctx, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("[Sleeper Rescan Error] %v", err)
+			}
+		}
+	}
+}
+
+// RunSleeperProfileRescan fetches fresh Telegram profiles for recently joined low-rep users
+// due under the 5m/1h -> 1h/24h schedule and applies all profile/bio detection rules.
+func (b *Bot) RunSleeperProfileRescan(ctx context.Context, now time.Time) (*RescanResult, error) {
+	if b.cfg == nil || !b.cfg.SleeperRescan.Enabled {
+		return &RescanResult{}, nil
+	}
+	sr := b.cfg.SleeperRescan
+	maxRep := sr.MaxReputation
+	if maxRep <= 0 {
+		maxRep = 5
+	}
+	fastInterval := time.Duration(sr.FastIntervalMinutes) * time.Minute
+	fastWindow := time.Duration(sr.FastWindowHours) * time.Hour
+	slowInterval := time.Duration(sr.SlowIntervalMinutes) * time.Minute
+	slowWindow := time.Duration(sr.SlowWindowHours) * time.Hour
+
+	candidates, err := b.db.GetSleeperRescanCandidates(maxRep, now, fastInterval, fastWindow, slowInterval, slowWindow)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query sleeper rescan candidates: %w", err)
+	}
+
+	res := &RescanResult{TotalCandidates: len(candidates)}
+	for i, u := range candidates {
+		select {
+		case <-ctx.Done():
+			return res, ctx.Err()
+		default:
+		}
+
+		userCopy := u
+		profile, errFetch := b.FetchUserProfile(userCopy.UserID)
+		if errFetch != nil && profile == nil {
+			res.ErrorCount++
+			continue
+		}
+		res.ScannedCount++
+
+		if profile != nil {
+			userCopy.Username = profile.Username
+			userCopy.FirstName = profile.FirstName
+			userCopy.LastName = profile.LastName
+			_ = b.db.UpdateUserName(userCopy.UserID, userCopy.Username, userCopy.FirstName, userCopy.LastName)
+		}
+
+		msgCount, _ := b.db.GetUserMessageCount(userCopy.UserID)
+		userJoins, _ := b.db.GetUserJoins(userCopy.UserID, 20)
+		checkedChats := make(map[int64]string)
+		for _, uj := range userJoins {
+			if uj.ChatID != 0 {
+				checkedChats[uj.ChatID] = uj.ChatTitle
+			}
+		}
+		if len(checkedChats) == 0 {
+			checkedChats[0] = ""
+		}
+
+		var triggeredRes *detector.TriggerResult
+		var triggeredChatID int64
+		for cID, cTitle := range checkedChats {
+			results, _ := b.EvaluateUserContext(&userCopy, profile, cID, cTitle, true, msgCount)
+			for _, r := range results {
+				if r != nil && r.Triggered {
+					triggeredRes = r
+					triggeredChatID = cID
+					break
+				}
+			}
+			if triggeredRes != nil {
+				break
+			}
+		}
+
+		if triggeredRes != nil {
+			res.BannedCount++
+			log.Printf("[Sleeper Rescan Trigger] Rule '%s' fired for user %d (@%s): %s",
+				triggeredRes.TriggerID, userCopy.UserID, userCopy.Username, triggeredRes.Reason)
+			res.Matches = append(res.Matches, RescanMatch{
+				User:          userCopy,
+				Profile:       profile,
+				TriggeredRule: triggeredRes.TriggerID,
+				Reason:        triggeredRes.Reason,
+				Actions:       triggeredRes.Actions,
+				ActionSummary: FormatActionsSummary(triggeredRes.Actions),
+			})
+			alertMsg := &db.Message{
+				ChatID:    triggeredChatID,
+				MessageID: 0,
+				UserID:    userCopy.UserID,
+				Text:      FormatUserTriggerAlertSnippet(triggeredRes.TriggerID, &userCopy, profile),
+				CreatedAt: time.Now(),
+			}
+			b.ExecuteActions(triggeredChatID, &userCopy, alertMsg, triggeredRes.Actions)
+		} else {
+			res.CleanCount++
+		}
+
+		if i < len(candidates)-1 {
+			select {
+			case <-ctx.Done():
+				return res, ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
+	return res, nil
+}
+
 // SendPrivateMessageMirror mirrors any private message sent directly to the bot to the moderation channel (b.cfg.ModerationGroupID),
 // unless the sender is a known bot admin.
 func (b *Bot) SendPrivateMessageMirror(msg *tgbotapi.Message, dbMsg *db.Message, user *db.User) error {

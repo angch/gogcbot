@@ -123,3 +123,11 @@ shieldy:
   rep_bonus: 5
   max_messages: 5
   recheck_delay_minutes: 6
+
+sleeper_rescan:
+  enabled: true
+  max_reputation: 5
+  fast_interval_minutes: 5
+  fast_window_hours: 1
+  slow_interval_minutes: 60
+  slow_window_hours: 24

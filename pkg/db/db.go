@@ -2841,6 +2841,78 @@ func (d *DB) GetLowRepUsersForRescan(maxRep int, cutoff time.Time, limit int) ([
 	return users, nil
 }
 
+// GetSleeperRescanCandidates returns unbanned, non-admin users with reputation <= maxRep
+// who joined within slowWindow (default 24h) and are due for a profile rescan:
+//   - within fastWindow (default 1h) of joining: due every fastInterval (default 5m)
+//   - between fastWindow and slowWindow: due every slowInterval (default 1h)
+func (d *DB) GetSleeperRescanCandidates(maxRep int, now time.Time, fastInterval, fastWindow, slowInterval, slowWindow time.Duration) ([]User, error) {
+	if fastInterval <= 0 {
+		fastInterval = 5 * time.Minute
+	}
+	if fastWindow <= 0 {
+		fastWindow = 1 * time.Hour
+	}
+	if slowInterval <= 0 {
+		slowInterval = 1 * time.Hour
+	}
+	if slowWindow <= 0 {
+		slowWindow = 24 * time.Hour
+	}
+
+	query := `
+		SELECT u.user_id, u.username, u.first_name, u.last_name, u.language_code, u.is_premium,
+		       u.reputation, u.warn_count, u.is_banned, u.is_admin, u.created_at, u.updated_at,
+		       COALESCE((SELECT MAX(uj.joined_at) FROM user_joins uj WHERE uj.user_id = u.user_id), u.created_at) AS joined_at,
+		       COALESCE(p.fetched_at, '') AS fetched_at
+		FROM users u
+		LEFT JOIN user_profiles p ON u.user_id = p.user_id
+		WHERE u.is_banned = 0 AND u.is_admin = 0 AND u.reputation <= ?
+		ORDER BY u.created_at DESC
+		LIMIT 500
+	`
+	rows, err := d.Query(query, maxRep)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var candidates []User
+	for rows.Next() {
+		var u User
+		var rawJoinedAt, rawFetchedAt any
+		if err := rows.Scan(
+			&u.UserID, &u.Username, &u.FirstName, &u.LastName, &u.LanguageCode, &u.IsPremium,
+			&u.Reputation, &u.WarnCount, &u.IsBanned, &u.IsAdmin, &u.CreatedAt, &u.UpdatedAt,
+			&rawJoinedAt, &rawFetchedAt,
+		); err != nil {
+			return nil, err
+		}
+
+		joinedAt := parseTime(rawJoinedAt)
+		if joinedAt.IsZero() {
+			joinedAt = u.CreatedAt
+		}
+		age := now.Sub(joinedAt)
+		if age < 0 || age > slowWindow {
+			continue
+		}
+
+		requiredInterval := slowInterval
+		if age <= fastWindow {
+			requiredInterval = fastInterval
+		}
+
+		fetchedAt := parseTime(rawFetchedAt)
+		if fetchedAt.IsZero() || now.Sub(fetchedAt) >= requiredInterval {
+			candidates = append(candidates, u)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return candidates, nil
+}
+
 func (d *DB) GetAllUserProfiles(limit int) ([]UserProfile, error) {
 	query := `
 		SELECT user_id, username, first_name, last_name, language_code, is_premium, bio,

@@ -186,6 +186,12 @@ It manages Telegram groups by tracking user reputation scores, keeping a 7-day c
       - **Photo Analysis**: Adds `+5` for a verified photo, `+15` for graphic/text-banner heuristics, and `+5` for low-resolution avatars.
     - **Reputation Devaluation & Enforcement**: Reaching `ban_score_threshold` (`50`) devalues reputation by `-max(score, ban_penalty)` (at least `-50`) and triggers a cross-group ban and message deletion; reaching `flag_score_threshold` (`30`) devalues reputation by `-score` and flags for moderation review.
 
+24. **Sleeper / Delayed-Profile-Edit Spammer Mitigation (`sleeper_rescan`)**:
+    - **Two-Phase Background Profile Rescan**: Automatically re-fetches profiles and re-evaluates all profile/bio rules (`new_user_spam_bio`, `new_user_cjk`, `profile_risk`, etc.) for newly joined unbanned low-reputation users (`reputation <= 5`) who passed initial join checks:
+      - **Fast Phase**: Rescans every **5 minutes** during the first **1 hour** after joining.
+      - **Slow Phase**: Rescans every **1 hour** from **1 hour to 24 hours** after joining.
+    - **Automatic Enforcement**: Any user who adds spam bio links, spam keywords, or risky profile signals after joining is automatically banned across all monitored groups with reputation penalized and a trigger ban alert dispatched.
+
 ---
 
 ## 🚀 Installation & Usage
@@ -405,6 +411,14 @@ shieldy:
   rep_bonus: 5                        # Rep bonus for typing "I am not a bot"
   max_messages: 5                     # Post count limit for initial user messages
   recheck_delay_minutes: 6            # Delay for verifying & re-issuing permanent bans
+
+sleeper_rescan:
+  enabled: true                       # Periodic rescan of new low-rep users for delayed bio edits
+  max_reputation: 5
+  fast_interval_minutes: 5            # Every 5 minutes for the first hour
+  fast_window_hours: 1
+  slow_interval_minutes: 60           # Every hour for 24 hours
+  slow_window_hours: 24
 ```
 
 ---

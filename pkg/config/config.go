@@ -22,8 +22,20 @@ type Config struct {
 	AutoFlag          AutoFlagConfig   `mapstructure:"auto_flag" yaml:"auto_flag"`
 	Reputation        ReputationConfig `mapstructure:"reputation" yaml:"reputation"`
 	Detector          DetectorConfig   `mapstructure:"detector" yaml:"detector"`
-	Shieldy           ShieldyConfig    `mapstructure:"shieldy" yaml:"shieldy"`
-	CleanupIntervalHr int              `mapstructure:"cleanup_interval_hours" yaml:"cleanup_interval_hours"`
+	Shieldy           ShieldyConfig       `mapstructure:"shieldy" yaml:"shieldy"`
+	SleeperRescan     SleeperRescanConfig `mapstructure:"sleeper_rescan" yaml:"sleeper_rescan,omitempty"`
+	CleanupIntervalHr int                 `mapstructure:"cleanup_interval_hours" yaml:"cleanup_interval_hours"`
+}
+
+// SleeperRescanConfig configures periodic profile rescans for newly joined users
+// to catch sleeper / delayed-profile-edit spammers.
+type SleeperRescanConfig struct {
+	Enabled             bool `mapstructure:"enabled" yaml:"enabled"`
+	MaxReputation       int  `mapstructure:"max_reputation" yaml:"max_reputation"`
+	FastIntervalMinutes int  `mapstructure:"fast_interval_minutes" yaml:"fast_interval_minutes"`
+	FastWindowHours     int  `mapstructure:"fast_window_hours" yaml:"fast_window_hours"`
+	SlowIntervalMinutes int  `mapstructure:"slow_interval_minutes" yaml:"slow_interval_minutes"`
+	SlowWindowHours     int  `mapstructure:"slow_window_hours" yaml:"slow_window_hours"`
 }
 
 // ShieldyConfig defines settings for Shieldy captcha bot verification.
@@ -204,6 +216,14 @@ func DefaultConfig() Config {
 			MaxMessages:         5,
 			RecheckDelayMinutes: 6,
 		},
+		SleeperRescan: SleeperRescanConfig{
+			Enabled:             true,
+			MaxReputation:       5,
+			FastIntervalMinutes: 5,
+			FastWindowHours:     1,
+			SlowIntervalMinutes: 60,
+			SlowWindowHours:     24,
+		},
 		CleanupIntervalHr: 1,
 	}
 }
@@ -333,6 +353,12 @@ func setViperDefaults(v *viper.Viper) {
 	v.SetDefault("shieldy.rep_bonus", 5)
 	v.SetDefault("shieldy.max_messages", 5)
 	v.SetDefault("shieldy.recheck_delay_minutes", 6)
+	v.SetDefault("sleeper_rescan.enabled", true)
+	v.SetDefault("sleeper_rescan.max_reputation", 5)
+	v.SetDefault("sleeper_rescan.fast_interval_minutes", 5)
+	v.SetDefault("sleeper_rescan.fast_window_hours", 1)
+	v.SetDefault("sleeper_rescan.slow_interval_minutes", 60)
+	v.SetDefault("sleeper_rescan.slow_window_hours", 24)
 }
 
 // LoadConfig reads configuration from file or environment variables via Viper.

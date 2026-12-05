@@ -777,6 +777,8 @@ func (b *Bot) SaveConfig() error {
 func (b *Bot) Start(ctx context.Context) error {
 	// Start background retention cleaner
 	go b.cleaner.Start(ctx)
+	// Start background sleeper/delayed-profile-edit rescan loop
+	go b.StartSleeperRescanLoop(ctx)
 
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
