@@ -557,6 +557,13 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 
 		if b.Detector() != nil {
 			results, err := b.Detector().Evaluate(tCtx)
+			if err == nil && len(results) == 0 {
+				var cachedProf *db.UserProfile
+				if p, pErr := b.db.GetUserProfile(user.UserID); pErr == nil && p != nil {
+					cachedProf = p
+				}
+				results, err = b.EvaluateProfileRiskFallback(tCtx, cachedProf)
+			}
 			if err != nil {
 				log.Printf("[Bot] Error evaluating detection triggers: %v", err)
 			} else if len(results) > 0 {

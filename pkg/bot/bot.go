@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -28,9 +30,10 @@ type Bot struct {
 	botUser            tgbotapi.User
 	mu                 sync.RWMutex
 	stopChan           chan struct{}
-	mockChatMemberFunc func(config tgbotapi.GetChatMemberConfig) (tgbotapi.ChatMember, error)
-	mockSendFunc       func(c tgbotapi.Chattable) (tgbotapi.Message, error)
-	mockRequestFunc    func(c tgbotapi.Chattable) (*tgbotapi.APIResponse, error)
+	mockChatMemberFunc   func(config tgbotapi.GetChatMemberConfig) (tgbotapi.ChatMember, error)
+	mockSendFunc         func(c tgbotapi.Chattable) (tgbotapi.Message, error)
+	mockRequestFunc      func(c tgbotapi.Chattable) (*tgbotapi.APIResponse, error)
+	mockDownloadFileFunc func(fileID string) ([]byte, error)
 	banCheckMu         sync.Mutex
 	isBanCheckRunning  bool
 }
@@ -220,6 +223,55 @@ func (b *Bot) SetMockRequestFunc(f func(c tgbotapi.Chattable) (*tgbotapi.APIResp
 	b.mockRequestFunc = f
 }
 
+// SetMockDownloadFileFunc sets a mock callback for downloading Telegram file bytes by fileID for testing.
+func (b *Bot) SetMockDownloadFileFunc(f func(fileID string) ([]byte, error)) {
+	b.mockDownloadFileFunc = f
+}
+
+// DownloadProfilePhoto downloads the user's profile photo bytes (preferring PhotoFileID, falling back to PhotoSmallFileID).
+func (b *Bot) DownloadProfilePhoto(profile *db.UserProfile) ([]byte, error) {
+	if profile == nil {
+		return nil, fmt.Errorf("profile is nil")
+	}
+	fileID := profile.PhotoFileID
+	if fileID == "" {
+		fileID = profile.PhotoSmallFileID
+	}
+	if fileID == "" {
+		return nil, fmt.Errorf("profile has no photo file ID")
+	}
+
+	if b.mockDownloadFileFunc != nil {
+		return b.mockDownloadFileFunc(fileID)
+	}
+	if b.api == nil {
+		return nil, fmt.Errorf("bot api is not initialized")
+	}
+
+	directURL, err := b.api.GetFileDirectURL(fileID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get direct URL for file %s: %w", fileID, err)
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(directURL)
+	if err != nil {
+		return nil, fmt.Errorf("failed to download profile photo: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected HTTP status downloading profile photo: %d", resp.StatusCode)
+	}
+
+	const maxPhotoBytes = 5 << 20 // 5 MiB
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPhotoBytes))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read profile photo body: %w", err)
+	}
+	return data, nil
+}
+
 // GetStickerDirectURL returns the direct Telegram CDN download URL for a sticker file ID.
 // This allows downloading sticker image files for multimodal / vision LLM content inspection.
 func (b *Bot) GetStickerDirectURL(fileID string) (string, error) {
@@ -404,9 +456,11 @@ type TelegramChatFullInfo struct {
 	Username           string `json:"username,omitempty"`
 	FirstName          string `json:"first_name,omitempty"`
 	LastName           string `json:"last_name,omitempty"`
-	Bio                string `json:"bio,omitempty"`
-	Description        string `json:"description,omitempty"`
-	HasPrivateForwards bool   `json:"has_private_forwards,omitempty"`
+	Bio                      string `json:"bio,omitempty"`
+	Description              string `json:"description,omitempty"`
+	HasPrivateForwards       bool   `json:"has_private_forwards,omitempty"`
+	IsPremium                bool   `json:"is_premium,omitempty"`
+	EmojiStatusCustomEmojiID string `json:"emoji_status_custom_emoji_id,omitempty"`
 	PersonalChat       *struct {
 		ID       int64  `json:"id"`
 		Title    string `json:"title"`
@@ -521,6 +575,9 @@ func (b *Bot) FetchUserProfile(userID int64) (*db.UserProfile, error) {
 		profile.Bio = fullInfo.Bio
 		profile.HasPrivateForwards = fullInfo.HasPrivateForwards
 		profile.RawJSON = rawJSON
+		if fullInfo.IsPremium || fullInfo.EmojiStatusCustomEmojiID != "" || fullInfo.PersonalChat != nil || fullInfo.BusinessIntro != nil {
+			profile.IsPremium = true
+		}
 
 		if fullInfo.Description != "" && profile.Bio == "" {
 			profile.Bio = fullInfo.Description

@@ -50,6 +50,7 @@ type DetectorConfig struct {
 	SecondaryGroup        detector.SecondaryGroupTriggerConfig  `mapstructure:"secondary_group" yaml:"secondary_group,omitempty"`
 	CustomSticker         detector.CustomStickerTriggerConfig   `mapstructure:"custom_sticker" yaml:"custom_sticker,omitempty"`
 	NewUserMention        detector.NewUserMentionTriggerConfig  `mapstructure:"new_user_mention" yaml:"new_user_mention,omitempty"`
+	ProfileRisk           detector.ProfileRiskTriggerConfig     `mapstructure:"profile_risk" yaml:"profile_risk,omitempty"`
 }
 
 // AutoFlagConfig defines automated moderation rules and keyword detection thresholds.
@@ -186,6 +187,16 @@ func DefaultConfig() Config {
 				MaxUserPosts:  5,
 				RepPenalty:    50,
 			},
+			ProfileRisk: detector.ProfileRiskTriggerConfig{
+				Enabled:            true,
+				MaxReputation:      5,
+				MaxUserPosts:       5,
+				BanScoreThreshold:  50,
+				FlagScoreThreshold: 30,
+				BanPenalty:         50,
+				PremiumBiasScore:   15,
+				FetchPhoto:         true,
+			},
 		},
 		Shieldy: ShieldyConfig{
 			Enabled:             true,
@@ -310,6 +321,14 @@ func setViperDefaults(v *viper.Viper) {
 	v.SetDefault("detector.new_user_mention.max_reputation", 5)
 	v.SetDefault("detector.new_user_mention.max_user_posts", 5)
 	v.SetDefault("detector.new_user_mention.rep_penalty", 50)
+	v.SetDefault("detector.profile_risk.enabled", true)
+	v.SetDefault("detector.profile_risk.max_reputation", 5)
+	v.SetDefault("detector.profile_risk.max_user_posts", 5)
+	v.SetDefault("detector.profile_risk.ban_score_threshold", 50)
+	v.SetDefault("detector.profile_risk.flag_score_threshold", 30)
+	v.SetDefault("detector.profile_risk.ban_penalty", 50)
+	v.SetDefault("detector.profile_risk.premium_bias_score", 15)
+	v.SetDefault("detector.profile_risk.fetch_photo", true)
 	v.SetDefault("shieldy.enabled", true)
 	v.SetDefault("shieldy.rep_bonus", 5)
 	v.SetDefault("shieldy.max_messages", 5)

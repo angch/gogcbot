@@ -765,6 +765,7 @@ func (b *Bot) EvaluateUserContext(user *db.User, profile *db.UserProfile, chatID
 	}
 	tCtx := &detector.TriggerContext{
 		User:             user,
+		IsPremium:        user.IsPremium || (profile != nil && profile.IsPremium),
 		ChatID:           chatID,
 		GroupTitle:       groupTitle,
 		IsNewUser:        isNewUser,
@@ -784,7 +785,41 @@ func (b *Bot) EvaluateUserContext(user *db.User, profile *db.UserProfile, chatID
 		tCtx.IsMemberOfPrimaryGroup = isMember
 		tCtx.PrimaryGroupNames = pNames
 	}
-	return b.Detector().Evaluate(tCtx)
+	results, err := b.Detector().Evaluate(tCtx)
+	if err != nil || len(results) > 0 {
+		return results, err
+	}
+	return b.EvaluateProfileRiskFallback(tCtx, profile)
+}
+
+// EvaluateProfileRiskFallback runs secondary profile and photo analysis checks
+// when a new/low-rep user passed all primary detection triggers.
+func (b *Bot) EvaluateProfileRiskFallback(tCtx *detector.TriggerContext, profile *db.UserProfile) ([]*detector.TriggerResult, error) {
+	if b.cfg == nil || !b.cfg.Detector.Enabled || !b.cfg.Detector.ProfileRisk.Enabled || tCtx == nil {
+		return nil, nil
+	}
+
+	trig := detector.NewProfileRiskTrigger(b.cfg.Detector.ProfileRisk)
+	if !trig.IsEligible(tCtx) {
+		return nil, nil
+	}
+
+	if b.cfg.Detector.ProfileRisk.FetchPhoto && tCtx.PhotoAnalysis == nil && profile != nil && (profile.PhotoFileID != "" || profile.PhotoSmallFileID != "") {
+		if photoBytes, err := b.DownloadProfilePhoto(profile); err != nil {
+			log.Printf("[Profile Risk] Could not download profile photo for user %d: %v", profile.UserID, err)
+		} else {
+			tCtx.PhotoAnalysis = detector.AnalyzeProfilePhoto(photoBytes)
+		}
+	}
+
+	res, err := trig.Evaluate(tCtx)
+	if err != nil {
+		return nil, err
+	}
+	if res != nil && res.Triggered {
+		return []*detector.TriggerResult{res}, nil
+	}
+	return nil, nil
 }
 
 // DeleteShieldyMessagesForUser retrieves remembered Shieldy challenge messages for a user and deletes them from Telegram.

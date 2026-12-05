@@ -176,6 +176,16 @@ It manages Telegram groups by tracking user reputation scores, keeping a 7-day c
     - **Historical Backfill**: Automatically scans historical messages from banned accounts to backfill previously mentioned bots into `banned_usernames`.
     - **Exemptions**: Bot administrators, whitelisted users (`reputation >= 100`), and established group members with reputation exceeding the threshold are strictly exempt. Mentions of the moderation bot itself or existing group members/admins do not trigger the rule.
 
+23. **Fallback Profile Risk & Photo Analysis Engine (`profile_risk`)**:
+    - **Secondary Evaluation on Clean Primary Pass**: When a new/low-reputation user (`reputation <= 5`, `posts <= 5`) passes all primary detection triggers, `profile_risk` performs a secondary weighted risk evaluation.
+    - **Profile Photo Grab & Visual Heuristics**: Downloads the user's Telegram profile photo (`GetFileDirectURL`) and analyzes image dimensions, color uniformity, and high-contrast edge density to detect promotional banners, screenshots, or graphic flyers.
+    - **Weighted Scoring Signals**:
+      - `"https://wa.me/"` / `"http://wa.me/"` (`+30`) or `"wa.me/"` (`+25`) in bio/profile fields.
+      - `"order"` (`+15`, word-boundary) in bio/profile fields.
+      - **Telegram Star (`is_premium`) Bias**: Adds `+15` (`premium_bias_score`) for new/low-rep accounts with Telegram Star / Premium status.
+      - **Photo Analysis**: Adds `+5` for a verified photo, `+15` for graphic/text-banner heuristics, and `+5` for low-resolution avatars.
+    - **Reputation Devaluation & Enforcement**: Reaching `ban_score_threshold` (`50`) devalues reputation by `-max(score, ban_penalty)` (at least `-50`) and triggers a cross-group ban and message deletion; reaching `flag_score_threshold` (`30`) devalues reputation by `-score` and flags for moderation review.
+
 ---
 
 ## 🚀 Installation & Usage
@@ -380,6 +390,15 @@ detector:
     max_user_posts: 5                  # Post count window for new user evaluation
     rep_penalty: 20                    # Reputation penalty applied upon detection
     allow_official_animated_emoji: false # Allow official Telegram animated emoji pack stickers
+  profile_risk:
+    enabled: true                      # Secondary profile + photo risk scoring when primary checks pass
+    max_reputation: 5
+    max_user_posts: 5
+    ban_score_threshold: 50            # Score threshold to ban & devalue reputation
+    flag_score_threshold: 30           # Score threshold to flag & devalue reputation
+    ban_penalty: 50                    # Minimum reputation devaluation on ban
+    premium_bias_score: 15             # Risk bias for new users with Telegram Star (is_premium)
+    fetch_photo: true                  # Download and analyze profile photo when primary checks pass
 
 shieldy:
   enabled: true                       # Enable Shieldy captcha bot verification

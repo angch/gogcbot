@@ -18,8 +18,9 @@ type TriggerContext struct {
 	PersonalChatTitle      string // Linked personal channel title
 	PersonalChatUsername   string // Linked personal channel @username
 	BusinessIntro          string // Telegram business intro message/title
-	HasPhoto               bool   // Whether user has profile avatar
-	PhotoCount             int    // Number of profile photos
+	HasPhoto               bool           // Whether user has profile avatar
+	PhotoCount             int            // Number of profile photos
+	PhotoAnalysis          *PhotoAnalysis // Optional visual analysis of downloaded profile photo
 	IsNewUser              bool   // True if user was newly created in DB for this message
 	UserMessageCount       int    // Total posts by user in DB
 	ChatID                 int64

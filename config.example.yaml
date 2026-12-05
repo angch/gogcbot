@@ -108,6 +108,15 @@ detector:
     max_reputation: 5
     max_user_posts: 5
     rep_penalty: 50
+  profile_risk:
+    enabled: true
+    max_reputation: 5
+    max_user_posts: 5
+    ban_score_threshold: 50
+    flag_score_threshold: 30
+    ban_penalty: 50
+    premium_bias_score: 15
+    fetch_photo: true
 
 shieldy:
   enabled: true
