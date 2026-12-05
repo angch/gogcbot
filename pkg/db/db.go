@@ -3653,6 +3653,11 @@ var SpamBioKeywords = []string{
 	"包赔",
 	"日赚",
 	"月入",
+	"七折",
+	"走私",
+	"水果机",
+	"点这里",
+	"小额代收",
 }
 
 // IsSpammyUsername checks if a Telegram username matches typical spam syndicate patterns:
@@ -3743,7 +3748,7 @@ func containsKeywordMatch(text, kw string) bool {
 	for {
 		idx := strings.Index(lowerText[start:], lowerKw)
 		if idx < 0 {
-			return false
+			break
 		}
 		actualIdx := start + idx
 		// If keyword starts with a domain prefix like "t.me/" or "me/", ensure not preceded by letter (e.g. "about.me/")
@@ -3755,6 +3760,28 @@ func containsKeywordMatch(text, kw string) bool {
 		}
 		return true
 	}
+	// Fallback: strip delimiter/punctuation obfuscation (e.g. "水..果..七...折", "走/私/水/果/机")
+	// for non-URL/domain keywords.
+	if !strings.ContainsAny(lowerKw, "./") {
+		strippedKw := stripSpamSeparators(lowerKw)
+		if strippedKw != "" && strings.Contains(stripSpamSeparators(lowerText), strippedKw) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripSpamSeparators removes whitespace, punctuation, and symbols so obfuscated
+// keywords like "走/私/水/果/机/点/这/里" or "水..果..18.. 七...折" match cleanly.
+func stripSpamSeparators(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // MatchSpamBioAll checks if a user bio matches SpamBioKeywords, DB spam snippets, or any additional keywords.

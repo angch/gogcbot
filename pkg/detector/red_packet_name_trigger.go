@@ -162,7 +162,7 @@ func IsNameMostlyCJK(name string, minRatio float64, minCJKChars int) bool {
 	totalRunes := 0
 
 	for _, r := range trimmed {
-		if unicode.IsSpace(r) {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
 			continue
 		}
 		totalRunes++

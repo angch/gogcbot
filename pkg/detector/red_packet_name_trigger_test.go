@@ -152,6 +152,21 @@ func TestRedPacketNameTrigger_Evaluate(t *testing.T) {
 			wantActions:   3,
 		},
 		{
+			name: "Obfuscated delimiters in CJK name ending in 🧧",
+			ctx: &TriggerContext{
+				IsNewUser: true,
+				User: &db.User{
+					UserID:     7890123457,
+					Username:   "aBcDeF",
+					FirstName:  "水..果..18..",
+					LastName:   "七...折🧧",
+					Reputation: 0,
+				},
+			},
+			wantTriggered: true,
+			wantActions:   3,
+		},
+		{
 			name: "Low user ID should not trigger",
 			ctx: &TriggerContext{
 				IsNewUser: true,

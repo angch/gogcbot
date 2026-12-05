@@ -199,3 +199,43 @@ func TestNewUserSpamBioTrigger_Disabled(t *testing.T) {
 		t.Errorf("expected triggered=false when disabled")
 	}
 }
+
+func TestNewUserSpamBioTrigger_ObfuscatedSeparators(t *testing.T) {
+	trig := NewNewUserSpamBioTrigger(NewUserSpamBioTriggerConfig{
+		Enabled:       true,
+		MaxReputation: 5,
+		MaxUserPosts:  5,
+		RepPenalty:    20,
+	})
+
+	cases := []struct {
+		name string
+		ctx  *TriggerContext
+	}{
+		{
+			name: "Slash-obfuscated personal channel title",
+			ctx: &TriggerContext{
+				User:              &db.User{UserID: 5772316254, FirstName: "瑾瑜玉", Reputation: 0},
+				PersonalChatTitle: "走/私/水/果/机/点/这/里 014",
+			},
+		},
+		{
+			name: "Dot-obfuscated display name",
+			ctx: &TriggerContext{
+				User: &db.User{UserID: 5624243834, FirstName: "思琪玉", LastName: "水..果..18.. 七...折", Reputation: 0},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := trig.Evaluate(tc.ctx)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.Triggered {
+				t.Errorf("expected obfuscated spam profile to trigger new_user_spam_bio")
+			}
+		})
+	}
+}

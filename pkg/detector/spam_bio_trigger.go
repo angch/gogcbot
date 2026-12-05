@@ -84,8 +84,11 @@ func (t *NewUserSpamBioTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, e
 		return &TriggerResult{Triggered: false}, nil
 	}
 
-	// Condition 3: Check user bio, personal channel title/username, and business intro
+	// Condition 3: Check user display name, bio, personal channel title/username, and business intro
 	var profileTexts []string
+	if strings.TrimSpace(ctx.DisplayName()) != "" {
+		profileTexts = append(profileTexts, ctx.DisplayName())
+	}
 	if strings.TrimSpace(ctx.UserBio) != "" {
 		profileTexts = append(profileTexts, ctx.UserBio)
 	}
