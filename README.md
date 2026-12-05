@@ -192,6 +192,10 @@ It manages Telegram groups by tracking user reputation scores, keeping a 7-day c
       - **Slow Phase**: Rescans every **1 hour** from **1 hour to 24 hours** after joining.
     - **Automatic Enforcement**: Any user who adds spam bio links, spam keywords, or risky profile signals after joining is automatically banned across all monitored groups with reputation penalized and a trigger ban alert dispatched.
 
+25. **6-Hour Unposted Join Message Cleanup Loop**:
+    - **Automatic Chat Decluttering**: Records the Telegram join service message ID (`join_message_id`) in `user_joins` and runs a background cleanup loop every 15 minutes.
+    - **Selective Removal**: After **6 hours**, deletes join messages for new users who have **not posted** in the chat (or were flagged/banned), while **preserving** join messages for new users who interacted and were not flagged.
+
 ---
 
 ## 🚀 Installation & Usage

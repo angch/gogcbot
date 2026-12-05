@@ -1231,6 +1231,63 @@ func (b *Bot) RunSleeperProfileRescan(ctx context.Context, now time.Time) (*Resc
 	return res, nil
 }
 
+// StartJoinMessageCleanupLoop periodically removes stale join service messages (>6h old)
+// for new users who have not posted in the chat, while keeping join messages for active, unflagged users.
+func (b *Bot) StartJoinMessageCleanupLoop(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+
+	log.Println("[Join Cleanup] Started background join message cleanup loop (min age: 6h, interval: 15m)")
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("[Join Cleanup] Stopping background join message cleanup loop...")
+			return
+		case <-ticker.C:
+			if deleted, kept, err := b.RunJoinMessageCleanup(ctx, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("[Join Cleanup Error] %v", err)
+			} else if deleted > 0 || kept > 0 {
+				log.Printf("[Join Cleanup] Processed join messages: deleted=%d kept=%d", deleted, kept)
+			}
+		}
+	}
+}
+
+// RunJoinMessageCleanup deletes join messages older than 6h where the user did not post
+// (or was flagged/banned), and preserves join messages for users who interacted cleanly.
+func (b *Bot) RunJoinMessageCleanup(ctx context.Context, now time.Time) (deleted int, kept int, err error) {
+	candidates, err := b.db.GetPendingJoinMessageCleanups(now, 6*time.Hour, 7*24*time.Hour)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to query pending join message cleanups: %w", err)
+	}
+
+	for _, c := range candidates {
+		select {
+		case <-ctx.Done():
+			return deleted, kept, ctx.Err()
+		default:
+		}
+
+		// Keep join messages for new users who interacted and were not flagged or banned.
+		if c.MsgCount > 0 && c.FlaggedCount == 0 && !c.IsBanned {
+			_ = b.db.MarkJoinMessageCleaned(c.ID)
+			kept++
+			continue
+		}
+
+		log.Printf("[Join Cleanup] Deleting stale join message %d for user %d in chat %d (msgs=%d, flagged=%d, banned=%t)",
+			c.JoinMessageID, c.UserID, c.ChatID, c.MsgCount, c.FlaggedCount, c.IsBanned)
+		if delErr := b.DeleteGroupMessage(c.ChatID, int(c.JoinMessageID)); delErr != nil {
+			log.Printf("[Join Cleanup Error] Failed to delete join message %d in chat %d: %v", c.JoinMessageID, c.ChatID, delErr)
+		} else {
+			_ = b.db.MarkJoinMessageCleaned(c.ID)
+			deleted++
+		}
+	}
+	return deleted, kept, nil
+}
+
 // SendPrivateMessageMirror mirrors any private message sent directly to the bot to the moderation channel (b.cfg.ModerationGroupID),
 // unless the sender is a known bot admin.
 func (b *Bot) SendPrivateMessageMirror(msg *tgbotapi.Message, dbMsg *db.Message, user *db.User) error {

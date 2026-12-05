@@ -1021,8 +1021,12 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 		return
 	}
 
-	// Log the join event to SQLite
-	if err := b.db.LogUserJoin(user.UserID, chatID, groupTitle, chatType); err != nil {
+	// Log the join event to SQLite (recording join service message ID if present for 6h cleanup)
+	joinMsgID := int64(0)
+	if joinMsg != nil {
+		joinMsgID = int64(joinMsg.MessageID)
+	}
+	if err := b.db.LogUserJoinWithMessage(user.UserID, chatID, groupTitle, chatType, joinMsgID, time.Now()); err != nil {
 		log.Printf("[Bot] Error logging channel/group join for user %d in chat %d: %v", user.UserID, chatID, err)
 	}
 

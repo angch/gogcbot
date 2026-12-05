@@ -779,6 +779,8 @@ func (b *Bot) Start(ctx context.Context) error {
 	go b.cleaner.Start(ctx)
 	// Start background sleeper/delayed-profile-edit rescan loop
 	go b.StartSleeperRescanLoop(ctx)
+	// Start background 6h unposted join message cleanup loop
+	go b.StartJoinMessageCleanupLoop(ctx)
 
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60

@@ -148,12 +148,22 @@ type SpamSnippet struct {
 }
 
 type UserJoin struct {
-	ID        int64     `json:"id"`
-	UserID    int64     `json:"user_id"`
-	ChatID    int64     `json:"chat_id"`
-	ChatTitle string    `json:"chat_title"`
-	ChatType  string    `json:"chat_type,omitempty"`
-	JoinedAt  time.Time `json:"joined_at"`
+	ID             int64     `json:"id"`
+	UserID         int64     `json:"user_id"`
+	ChatID         int64     `json:"chat_id"`
+	ChatTitle      string    `json:"chat_title"`
+	ChatType       string    `json:"chat_type,omitempty"`
+	JoinMessageID  int64     `json:"join_message_id,omitempty"`
+	JoinMsgCleaned bool      `json:"join_msg_cleaned,omitempty"`
+	JoinedAt       time.Time `json:"joined_at"`
+}
+
+// JoinMessageCleanupCandidate holds a join message pending 6h inactivity cleanup evaluation.
+type JoinMessageCleanupCandidate struct {
+	UserJoin
+	MsgCount     int
+	FlaggedCount int
+	IsBanned     bool
 }
 
 // ShieldyMessage represents a recorded Shieldy captcha challenge message in a chat.
@@ -367,6 +377,8 @@ func (d *DB) AutoMigrate() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_user_joins_user_joined ON user_joins(user_id, joined_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_user_joins_chat_joined ON user_joins(chat_id, joined_at DESC);`,
+		`ALTER TABLE user_joins ADD COLUMN join_message_id INTEGER NOT NULL DEFAULT 0;`,
+		`ALTER TABLE user_joins ADD COLUMN join_msg_cleaned BOOLEAN NOT NULL DEFAULT 0;`,
 		`CREATE TABLE IF NOT EXISTS shieldy_messages (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			chat_id INTEGER NOT NULL,
@@ -2117,13 +2129,73 @@ func (d *DB) LogUserJoin(userID int64, chatID int64, chatTitle, chatType string)
 
 // LogUserJoinWithTime records a channel or group join event for a user at a specific timestamp.
 func (d *DB) LogUserJoinWithTime(userID int64, chatID int64, chatTitle, chatType string, joinedAt time.Time) error {
+	return d.LogUserJoinWithMessage(userID, chatID, chatTitle, chatType, 0, joinedAt)
+}
+
+// LogUserJoinWithMessage records a join event along with the Telegram join service message ID.
+func (d *DB) LogUserJoinWithMessage(userID int64, chatID int64, chatTitle, chatType string, joinMsgID int64, joinedAt time.Time) error {
 	if joinedAt.IsZero() {
 		joinedAt = time.Now()
 	}
 	_, err := d.Exec(`
-		INSERT INTO user_joins (user_id, chat_id, chat_title, chat_type, joined_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, userID, chatID, chatTitle, chatType, joinedAt)
+		INSERT INTO user_joins (user_id, chat_id, chat_title, chat_type, join_message_id, joined_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, userID, chatID, chatTitle, chatType, joinMsgID, joinedAt)
+	return err
+}
+
+// GetPendingJoinMessageCleanups returns uncleaned join message records that are between minAge and maxAge old,
+// annotated with the user's message count and flagged post count in that chat.
+func (d *DB) GetPendingJoinMessageCleanups(now time.Time, minAge, maxAge time.Duration) ([]JoinMessageCleanupCandidate, error) {
+	if minAge <= 0 {
+		minAge = 6 * time.Hour
+	}
+	if maxAge <= 0 {
+		maxAge = 7 * 24 * time.Hour
+	}
+
+	rows, err := d.Query(`
+		SELECT uj.id, uj.user_id, uj.chat_id, uj.chat_title, uj.chat_type, uj.join_message_id, uj.joined_at,
+		       (SELECT COUNT(*) FROM messages m WHERE m.user_id = uj.user_id AND m.chat_id = uj.chat_id) AS msg_count,
+		       (SELECT COUNT(*) FROM flagged_posts fp WHERE fp.user_id = uj.user_id AND fp.group_chat_id = uj.chat_id) AS flagged_count,
+		       COALESCE(u.is_banned, 0) AS is_banned
+		FROM user_joins uj
+		LEFT JOIN users u ON uj.user_id = u.user_id
+		WHERE uj.join_message_id > 0 AND uj.join_msg_cleaned = 0
+		ORDER BY uj.joined_at ASC
+		LIMIT 500
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []JoinMessageCleanupCandidate
+	for rows.Next() {
+		var c JoinMessageCleanupCandidate
+		var rawJoined any
+		if err := rows.Scan(
+			&c.ID, &c.UserID, &c.ChatID, &c.ChatTitle, &c.ChatType, &c.JoinMessageID, &rawJoined,
+			&c.MsgCount, &c.FlaggedCount, &c.IsBanned,
+		); err != nil {
+			return nil, err
+		}
+		c.JoinedAt = parseTime(rawJoined)
+		if c.JoinedAt.IsZero() {
+			continue
+		}
+		age := now.Sub(c.JoinedAt)
+		if age < minAge || age > maxAge {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// MarkJoinMessageCleaned marks a user_joins record as having its join message processed/cleaned.
+func (d *DB) MarkJoinMessageCleaned(id int64) error {
+	_, err := d.Exec(`UPDATE user_joins SET join_msg_cleaned = 1 WHERE id = ?`, id)
 	return err
 }
 
