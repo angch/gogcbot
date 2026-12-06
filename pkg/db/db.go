@@ -868,108 +868,40 @@ func (d *DB) UpdateUserName(userID int64, username, firstName, lastName string) 
 }
 
 func (d *DB) GetUserByID(userID int64) (*User, error) {
-	var user User
-	err := d.QueryRow(`
-		SELECT user_id, username, first_name, last_name, language_code, is_premium, reputation, warn_count, is_banned, is_admin, is_bot, created_at, updated_at
-		FROM users WHERE user_id = ?
-	`, userID).Scan(&user.UserID, &user.Username, &user.FirstName, &user.LastName, &user.LanguageCode, &user.IsPremium, &user.Reputation, &user.WarnCount, &user.IsBanned, &user.IsAdmin, &user.IsBot, &user.CreatedAt, &user.UpdatedAt)
+	u, err := scanUser(d.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE user_id = ?`, userID))
 	if err != nil {
 		return nil, err
 	}
-	return &user, nil
+	return &u, nil
 }
 
 func (d *DB) GetUserByUsername(username string) (*User, error) {
-	username = strings.TrimSpace(username)
-	username = strings.TrimPrefix(username, "@")
-	username = strings.TrimSpace(username)
+	username = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(username), "@"))
 	if username == "" {
 		return nil, sql.ErrNoRows
 	}
-
-	var user User
-	err := d.QueryRow(`
-		SELECT user_id, username, first_name, last_name, language_code, is_premium, reputation, warn_count, is_banned, is_admin, is_bot, created_at, updated_at
-		FROM users WHERE LOWER(TRIM(username, '@ ')) = LOWER(?)
-	`, username).Scan(&user.UserID, &user.Username, &user.FirstName, &user.LastName, &user.LanguageCode, &user.IsPremium, &user.Reputation, &user.WarnCount, &user.IsBanned, &user.IsAdmin, &user.IsBot, &user.CreatedAt, &user.UpdatedAt)
+	u, err := scanUser(d.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE LOWER(TRIM(username, '@ ')) = LOWER(?)`, username))
 	if err != nil {
 		return nil, err
 	}
-	return &user, nil
+	return &u, nil
 }
 
 func (d *DB) GetAllUsers(limit int) ([]User, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := d.Query(`
-		SELECT user_id, username, first_name, last_name, language_code, is_premium, reputation, warn_count, is_banned, is_admin, is_bot, created_at, updated_at
-		FROM users
-		ORDER BY reputation DESC, created_at DESC
-		LIMIT ?
-	`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var users []User
-	for rows.Next() {
-		var u User
-		if err := rows.Scan(&u.UserID, &u.Username, &u.FirstName, &u.LastName, &u.LanguageCode, &u.IsPremium, &u.Reputation, &u.WarnCount, &u.IsBanned, &u.IsAdmin, &u.IsBot, &u.CreatedAt, &u.UpdatedAt); err != nil {
-			return nil, err
-		}
-		users = append(users, u)
-	}
-	return users, nil
+	return d.queryUsers(`SELECT `+userSelectCols+` FROM users ORDER BY reputation DESC, created_at DESC LIMIT ?`, limit)
 }
 
 // GetBannedUsers returns all users marked as banned (is_banned = 1) in the database.
 func (d *DB) GetBannedUsers() ([]User, error) {
-	rows, err := d.Query(`
-		SELECT user_id, username, first_name, last_name, language_code, is_premium, reputation, warn_count, is_banned, is_admin, is_bot, created_at, updated_at
-		FROM users
-		WHERE is_banned = 1
-		ORDER BY updated_at DESC, user_id ASC
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var users []User
-	for rows.Next() {
-		var u User
-		if err := rows.Scan(&u.UserID, &u.Username, &u.FirstName, &u.LastName, &u.LanguageCode, &u.IsPremium, &u.Reputation, &u.WarnCount, &u.IsBanned, &u.IsAdmin, &u.IsBot, &u.CreatedAt, &u.UpdatedAt); err != nil {
-			return nil, err
-		}
-		users = append(users, u)
-	}
-	return users, nil
+	return d.queryUsers(`SELECT ` + userSelectCols + ` FROM users WHERE is_banned = 1 ORDER BY updated_at DESC, user_id ASC`)
 }
 
 // GetUsersWithReputationAbove returns all users with reputation strictly greater than minRep.
 func (d *DB) GetUsersWithReputationAbove(minRep int) ([]User, error) {
-	rows, err := d.Query(`
-		SELECT user_id, username, first_name, last_name, language_code, is_premium, reputation, warn_count, is_banned, is_admin, is_bot, created_at, updated_at
-		FROM users
-		WHERE reputation > ?
-		ORDER BY reputation DESC, user_id ASC
-	`, minRep)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var users []User
-	for rows.Next() {
-		var u User
-		if err := rows.Scan(&u.UserID, &u.Username, &u.FirstName, &u.LastName, &u.LanguageCode, &u.IsPremium, &u.Reputation, &u.WarnCount, &u.IsBanned, &u.IsAdmin, &u.IsBot, &u.CreatedAt, &u.UpdatedAt); err != nil {
-			return nil, err
-		}
-		users = append(users, u)
-	}
-	return users, nil
+	return d.queryUsers(`SELECT `+userSelectCols+` FROM users WHERE reputation > ? ORDER BY reputation DESC, user_id ASC`, minRep)
 }
 
 func (d *DB) AdjustReputation(userID int64, delta int, reason string, byUserID int64) (int, error) {
@@ -1425,81 +1357,24 @@ func (d *DB) SetPrimaryGroup(chatID int64) error {
 }
 
 func (d *DB) GetMonitoredGroups() ([]Group, error) {
-	rows, err := d.Query(`SELECT chat_id, title, type, is_monitored, is_primary, added_at, updated_at FROM groups WHERE is_monitored = 1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var groups []Group
-	for rows.Next() {
-		var g Group
-		if err := rows.Scan(&g.ChatID, &g.Title, &g.Type, &g.IsMonitored, &g.IsPrimary, &g.AddedAt, &g.UpdatedAt); err != nil {
-			return nil, err
-		}
-		groups = append(groups, g)
-	}
-	return groups, nil
+	return d.queryGroups(`is_monitored = 1`)
 }
 
 func (d *DB) GetAllGroups() ([]Group, error) {
-	rows, err := d.Query(`SELECT chat_id, title, type, is_monitored, is_primary, added_at, updated_at FROM groups`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var groups []Group
-	for rows.Next() {
-		var g Group
-		if err := rows.Scan(&g.ChatID, &g.Title, &g.Type, &g.IsMonitored, &g.IsPrimary, &g.AddedAt, &g.UpdatedAt); err != nil {
-			return nil, err
-		}
-		groups = append(groups, g)
-	}
-	return groups, nil
+	return d.queryGroups(``)
 }
 
 func (d *DB) GetPrimaryGroups() ([]Group, error) {
-	rows, err := d.Query(`SELECT chat_id, title, type, is_monitored, is_primary, added_at, updated_at FROM groups WHERE is_monitored = 1 AND is_primary = 1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var groups []Group
-	for rows.Next() {
-		var g Group
-		if err := rows.Scan(&g.ChatID, &g.Title, &g.Type, &g.IsMonitored, &g.IsPrimary, &g.AddedAt, &g.UpdatedAt); err != nil {
-			return nil, err
-		}
-		groups = append(groups, g)
-	}
-	return groups, nil
+	return d.queryGroups(`is_monitored = 1 AND is_primary = 1`)
 }
 
 func (d *DB) GetSecondaryGroups() ([]Group, error) {
-	rows, err := d.Query(`SELECT chat_id, title, type, is_monitored, is_primary, added_at, updated_at FROM groups WHERE is_monitored = 1 AND is_primary = 0`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var groups []Group
-	for rows.Next() {
-		var g Group
-		if err := rows.Scan(&g.ChatID, &g.Title, &g.Type, &g.IsMonitored, &g.IsPrimary, &g.AddedAt, &g.UpdatedAt); err != nil {
-			return nil, err
-		}
-		groups = append(groups, g)
-	}
-	return groups, nil
+	return d.queryGroups(`is_monitored = 1 AND is_primary = 0`)
 }
 
 func (d *DB) GetGroup(chatID int64) (*Group, error) {
-	row := d.QueryRow(`SELECT chat_id, title, type, is_monitored, is_primary, added_at, updated_at FROM groups WHERE chat_id = ?`, chatID)
-	var g Group
-	if err := row.Scan(&g.ChatID, &g.Title, &g.Type, &g.IsMonitored, &g.IsPrimary, &g.AddedAt, &g.UpdatedAt); err != nil {
+	g, err := scanGroup(d.QueryRow(`SELECT `+groupSelectCols+` FROM groups WHERE chat_id = ?`, chatID))
+	if err != nil {
 		return nil, err
 	}
 	return &g, nil
@@ -1551,46 +1426,23 @@ func (d *DB) GetUserMessageCount(userID int64) (int, error) {
 }
 
 func (d *DB) GetRecentUserMessages(userID int64, limit int) ([]Message, error) {
-	rows, err := d.Query(`
-		SELECT id, chat_id, message_id, user_id, text, has_media, has_links, created_at, sticker_json,
-		       is_forward, forward_from_chat_id, forward_from_msg_id, forward_from_user_id, forward_sender_name
-		FROM messages WHERE user_id = ?
-		ORDER BY created_at DESC LIMIT ?
-	`, userID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var msgs []Message
-	for rows.Next() {
-		var m Message
-		var stickerJSON string
-		var rawCreatedAt any
-		if err := rows.Scan(&m.ID, &m.ChatID, &m.MessageID, &m.UserID, &m.Text, &m.HasMedia, &m.HasLinks, &rawCreatedAt, &stickerJSON,
-			&m.IsForward, &m.ForwardFromChatID, &m.ForwardFromMsgID, &m.ForwardFromUserID, &m.ForwardSenderName); err != nil {
-			return nil, err
-		}
-		m.CreatedAt = parseTime(rawCreatedAt)
-		if stickerJSON != "" {
-			var st StickerInfo
-			if err := json.Unmarshal([]byte(stickerJSON), &st); err == nil {
-				m.Sticker = &st
-			}
-		}
-		msgs = append(msgs, m)
-	}
-	return msgs, nil
+	return d.getUserMessages(userID, limit)
 }
 
 // GetAllUserMessages retrieves all messages sent by a user, ordered newest to oldest.
 func (d *DB) GetAllUserMessages(userID int64) ([]Message, error) {
-	rows, err := d.Query(`
-		SELECT id, chat_id, message_id, user_id, text, has_media, has_links, created_at, sticker_json,
-		       is_forward, forward_from_chat_id, forward_from_msg_id, forward_from_user_id, forward_sender_name
-		FROM messages WHERE user_id = ?
-		ORDER BY created_at DESC
-	`, userID)
+	return d.getUserMessages(userID, 0)
+}
+
+func (d *DB) getUserMessages(userID int64, limit int) ([]Message, error) {
+	q := `SELECT ` + messageSelectCols + ` FROM messages WHERE user_id = ? ORDER BY created_at DESC`
+	var args []any
+	args = append(args, userID)
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := d.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1598,45 +1450,20 @@ func (d *DB) GetAllUserMessages(userID int64) ([]Message, error) {
 
 	var msgs []Message
 	for rows.Next() {
-		var m Message
-		var stickerJSON string
-		var rawCreatedAt any
-		if err := rows.Scan(&m.ID, &m.ChatID, &m.MessageID, &m.UserID, &m.Text, &m.HasMedia, &m.HasLinks, &rawCreatedAt, &stickerJSON,
-			&m.IsForward, &m.ForwardFromChatID, &m.ForwardFromMsgID, &m.ForwardFromUserID, &m.ForwardSenderName); err != nil {
+		m, err := scanMessage(rows)
+		if err != nil {
 			return nil, err
-		}
-		m.CreatedAt = parseTime(rawCreatedAt)
-		if stickerJSON != "" {
-			var st StickerInfo
-			if err := json.Unmarshal([]byte(stickerJSON), &st); err == nil {
-				m.Sticker = &st
-			}
 		}
 		msgs = append(msgs, m)
 	}
-	return msgs, nil
+	return msgs, rows.Err()
 }
 
 // GetMessage retrieves a single message by chat ID and message ID.
 func (d *DB) GetMessage(chatID int64, messageID int) (*Message, error) {
-	var m Message
-	var stickerJSON string
-	var rawCreatedAt any
-	err := d.QueryRow(`
-		SELECT id, chat_id, message_id, user_id, text, has_media, has_links, created_at, sticker_json,
-		       is_forward, forward_from_chat_id, forward_from_msg_id, forward_from_user_id, forward_sender_name
-		FROM messages WHERE chat_id = ? AND message_id = ?
-	`, chatID, messageID).Scan(&m.ID, &m.ChatID, &m.MessageID, &m.UserID, &m.Text, &m.HasMedia, &m.HasLinks, &rawCreatedAt, &stickerJSON,
-		&m.IsForward, &m.ForwardFromChatID, &m.ForwardFromMsgID, &m.ForwardFromUserID, &m.ForwardSenderName)
+	m, err := scanMessage(d.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE chat_id = ? AND message_id = ?`, chatID, messageID))
 	if err != nil {
 		return nil, err
-	}
-	m.CreatedAt = parseTime(rawCreatedAt)
-	if stickerJSON != "" {
-		var st StickerInfo
-		if err := json.Unmarshal([]byte(stickerJSON), &st); err == nil {
-			m.Sticker = &st
-		}
 	}
 	return &m, nil
 }
@@ -2039,19 +1866,7 @@ func (d *DB) SaveUserProfile(p *UserProfile) error {
 }
 
 func (d *DB) GetUserProfile(userID int64) (*UserProfile, error) {
-	var p UserProfile
-	err := d.QueryRow(`
-		SELECT user_id, username, first_name, last_name, language_code, is_premium, bio,
-		       has_private_forwards, personal_chat_title, personal_chat_username, business_intro,
-		       photo_file_id, photo_file_unique_id, photo_small_file_id, photo_small_file_unique_id,
-		       photo_count, has_photo, not_found, raw_json, fetched_at, updated_at
-		FROM user_profiles WHERE user_id = ?
-	`, userID).Scan(
-		&p.UserID, &p.Username, &p.FirstName, &p.LastName, &p.LanguageCode, &p.IsPremium, &p.Bio,
-		&p.HasPrivateForwards, &p.PersonalChatTitle, &p.PersonalChatUsername, &p.BusinessIntro,
-		&p.PhotoFileID, &p.PhotoFileUniqueID, &p.PhotoSmallFileID, &p.PhotoSmallFileUniqueID,
-		&p.PhotoCount, &p.HasPhoto, &p.NotFound, &p.RawJSON, &p.FetchedAt, &p.UpdatedAt,
-	)
+	p, err := scanUserProfile(d.QueryRow(`SELECT `+userProfileSelectCols+` FROM user_profiles WHERE user_id = ?`, userID))
 	if err != nil {
 		return nil, err
 	}
@@ -2064,20 +1879,7 @@ func (d *DB) GetUserProfileByUsername(username string) (*UserProfile, error) {
 	if username == "" {
 		return nil, fmt.Errorf("empty username")
 	}
-	var p UserProfile
-	err := d.QueryRow(`
-		SELECT user_id, username, first_name, last_name, language_code, is_premium, bio,
-		       has_private_forwards, personal_chat_title, personal_chat_username, business_intro,
-		       photo_file_id, photo_file_unique_id, photo_small_file_id, photo_small_file_unique_id,
-		       photo_count, has_photo, not_found, raw_json, fetched_at, updated_at
-		FROM user_profiles WHERE LOWER(username) = LOWER(?)
-		ORDER BY updated_at DESC LIMIT 1
-	`, username).Scan(
-		&p.UserID, &p.Username, &p.FirstName, &p.LastName, &p.LanguageCode, &p.IsPremium, &p.Bio,
-		&p.HasPrivateForwards, &p.PersonalChatTitle, &p.PersonalChatUsername, &p.BusinessIntro,
-		&p.PhotoFileID, &p.PhotoFileUniqueID, &p.PhotoSmallFileID, &p.PhotoSmallFileUniqueID,
-		&p.PhotoCount, &p.HasPhoto, &p.NotFound, &p.RawJSON, &p.FetchedAt, &p.UpdatedAt,
-	)
+	p, err := scanUserProfile(d.QueryRow(`SELECT `+userProfileSelectCols+` FROM user_profiles WHERE LOWER(username) = LOWER(?) ORDER BY updated_at DESC LIMIT 1`, username))
 	if err != nil {
 		return nil, err
 	}
