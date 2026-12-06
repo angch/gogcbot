@@ -482,6 +482,26 @@ func (d *DB) AutoMigrate() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_banned_usernames_user_id ON banned_usernames(user_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_banned_usernames_username ON banned_usernames(username);`,
+		`CREATE TABLE IF NOT EXISTS cached_photos (
+			file_unique_id TEXT PRIMARY KEY,
+			user_id INTEGER NOT NULL DEFAULT 0,
+			file_id TEXT NOT NULL DEFAULT '',
+			local_path TEXT NOT NULL DEFAULT '',
+			format TEXT NOT NULL DEFAULT '',
+			byte_size INTEGER NOT NULL DEFAULT 0,
+			sha256 TEXT NOT NULL DEFAULT '',
+			width INTEGER NOT NULL DEFAULT 0,
+			height INTEGER NOT NULL DEFAULT 0,
+			edge_density REAL NOT NULL DEFAULT 0,
+			uniform_ratio REAL NOT NULL DEFAULT 0,
+			is_graphic_or_banner BOOLEAN NOT NULL DEFAULT 0,
+			risk_score INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'cached',
+			error TEXT NOT NULL DEFAULT '',
+			fetched_at DATETIME NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_cached_photos_sha256 ON cached_photos(sha256);`,
+		`CREATE INDEX IF NOT EXISTS idx_cached_photos_user_id ON cached_photos(user_id);`,
 	}
 
 	for _, stmt := range migrations {
@@ -4808,4 +4828,126 @@ func sortTriggerStatsDesc(items []TriggerStat) {
 			items[j], items[j-1] = items[j-1], items[j]
 		}
 	}
+}
+
+// CachedPhoto stores metadata and visual analysis signals for a downloaded profile photo.
+type CachedPhoto struct {
+	FileUniqueID      string    `json:"file_unique_id"`
+	UserID            int64     `json:"user_id"`
+	FileID            string    `json:"file_id"`
+	LocalPath         string    `json:"local_path"`
+	Format            string    `json:"format"`
+	ByteSize          int       `json:"byte_size"`
+	SHA256            string    `json:"sha256"`
+	Width             int       `json:"width"`
+	Height            int       `json:"height"`
+	EdgeDensity       float64   `json:"edge_density"`
+	UniformRatio      float64   `json:"uniform_ratio"`
+	IsGraphicOrBanner bool      `json:"is_graphic_or_banner"`
+	RiskScore         int       `json:"risk_score"`
+	Status            string    `json:"status"` // "cached", "unavailable", "error"
+	Error             string    `json:"error,omitempty"`
+	FetchedAt         time.Time `json:"fetched_at"`
+}
+
+// PhotoUniqueKey returns the deduplication key for a user's profile photo.
+func PhotoUniqueKey(p *UserProfile) string {
+	if p == nil {
+		return ""
+	}
+	if p.PhotoFileUniqueID != "" {
+		return p.PhotoFileUniqueID
+	}
+	if p.PhotoSmallFileUniqueID != "" {
+		return p.PhotoSmallFileUniqueID
+	}
+	return fmt.Sprintf("user_%d", p.UserID)
+}
+
+// GetUncachedPhotoProfiles returns newest user_profiles that have a photo reference
+// not yet recorded in cached_photos.
+func (d *DB) GetUncachedPhotoProfiles(limit int) ([]UserProfile, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := d.Query(`
+		SELECT p.user_id, p.username, p.first_name, p.last_name, p.photo_file_id, p.photo_file_unique_id,
+		       p.photo_small_file_id, p.photo_small_file_unique_id, p.photo_count, p.has_photo, p.updated_at
+		FROM user_profiles p
+		WHERE p.has_photo = 1
+		  AND p.not_found = 0
+		  AND (p.photo_file_id != '' OR p.photo_small_file_id != '')
+		  AND NOT EXISTS (
+			SELECT 1 FROM cached_photos c
+			WHERE c.file_unique_id = (
+				CASE
+					WHEN p.photo_file_unique_id != '' THEN p.photo_file_unique_id
+					WHEN p.photo_small_file_unique_id != '' THEN p.photo_small_file_unique_id
+					ELSE 'user_' || CAST(p.user_id AS TEXT)
+				END
+			)
+		  )
+		ORDER BY p.updated_at DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query uncached photo profiles: %w", err)
+	}
+	defer rows.Close()
+
+	var res []UserProfile
+	for rows.Next() {
+		var p UserProfile
+		var rawUpdated any
+		if err := rows.Scan(
+			&p.UserID, &p.Username, &p.FirstName, &p.LastName,
+			&p.PhotoFileID, &p.PhotoFileUniqueID,
+			&p.PhotoSmallFileID, &p.PhotoSmallFileUniqueID,
+			&p.PhotoCount, &p.HasPhoto, &rawUpdated,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan uncached photo profile: %w", err)
+		}
+		p.UpdatedAt = parseTime(rawUpdated)
+		res = append(res, p)
+	}
+	return res, rows.Err()
+}
+
+// UpsertCachedPhoto records or updates a cached photo entry in cached_photos.
+func (d *DB) UpsertCachedPhoto(cp *CachedPhoto) error {
+	if cp == nil || cp.FileUniqueID == "" {
+		return fmt.Errorf("file_unique_id is required")
+	}
+	if cp.FetchedAt.IsZero() {
+		cp.FetchedAt = time.Now()
+	}
+	if cp.Status == "" {
+		cp.Status = "cached"
+	}
+	_, err := d.Exec(`
+		INSERT INTO cached_photos (
+			file_unique_id, user_id, file_id, local_path, format, byte_size, sha256,
+			width, height, edge_density, uniform_ratio, is_graphic_or_banner, risk_score,
+			status, error, fetched_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(file_unique_id) DO UPDATE SET
+			user_id = excluded.user_id,
+			file_id = excluded.file_id,
+			local_path = excluded.local_path,
+			format = excluded.format,
+			byte_size = excluded.byte_size,
+			sha256 = excluded.sha256,
+			width = excluded.width,
+			height = excluded.height,
+			edge_density = excluded.edge_density,
+			uniform_ratio = excluded.uniform_ratio,
+			is_graphic_or_banner = excluded.is_graphic_or_banner,
+			risk_score = excluded.risk_score,
+			status = excluded.status,
+			error = excluded.error,
+			fetched_at = excluded.fetched_at
+	`, cp.FileUniqueID, cp.UserID, cp.FileID, cp.LocalPath, cp.Format, cp.ByteSize, cp.SHA256,
+		cp.Width, cp.Height, cp.EdgeDensity, cp.UniformRatio, cp.IsGraphicOrBanner, cp.RiskScore,
+		cp.Status, cp.Error, cp.FetchedAt)
+	return err
 }

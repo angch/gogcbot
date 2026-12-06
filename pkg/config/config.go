@@ -24,7 +24,18 @@ type Config struct {
 	Detector          DetectorConfig   `mapstructure:"detector" yaml:"detector"`
 	Shieldy           ShieldyConfig       `mapstructure:"shieldy" yaml:"shieldy"`
 	SleeperRescan     SleeperRescanConfig `mapstructure:"sleeper_rescan" yaml:"sleeper_rescan,omitempty"`
+	PhotoCache        PhotoCacheConfig    `mapstructure:"photo_cache" yaml:"photo_cache,omitempty"`
 	CleanupIntervalHr int                 `mapstructure:"cleanup_interval_hours" yaml:"cleanup_interval_hours"`
+}
+
+// PhotoCacheConfig configures the background worker that caches referenced profile
+// photos on disk and records visual/hash metadata in SQLite for future signals.
+type PhotoCacheConfig struct {
+	Enabled         bool   `mapstructure:"enabled" yaml:"enabled"`
+	Dir             string `mapstructure:"dir" yaml:"dir"`
+	IntervalMinutes int    `mapstructure:"interval_minutes" yaml:"interval_minutes"`
+	BatchSize       int    `mapstructure:"batch_size" yaml:"batch_size"`
+	DelayMs         int    `mapstructure:"delay_ms" yaml:"delay_ms"`
 }
 
 // SleeperRescanConfig configures periodic profile rescans for newly joined users
@@ -234,6 +245,13 @@ func DefaultConfig() Config {
 			FastWindowHours:     1,
 			SlowIntervalMinutes: 60,
 			SlowWindowHours:     24,
+		},
+		PhotoCache: PhotoCacheConfig{
+			Enabled:         true,
+			Dir:             "photo_cache",
+			IntervalMinutes: 5,
+			BatchSize:       10,
+			DelayMs:         500,
 		},
 		CleanupIntervalHr: 1,
 	}

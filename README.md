@@ -430,6 +430,13 @@ shieldy:
 
 sleeper_rescan:
   enabled: true                       # Periodic rescan of new low-rep users for delayed bio edits
+
+photo_cache:
+  enabled: true                       # Background worker to cache referenced profile photos on disk
+  dir: photo_cache                    # Directory for deduplicated cached photos (by file_unique_id)
+  interval_minutes: 5                 # Worker polling interval
+  batch_size: 10                      # Max uncached photos downloaded per pass
+  delay_ms: 500                       # Delay between Telegram file downloads
   max_reputation: 5
   fast_interval_minutes: 5            # Every 5 minutes for the first hour
   fast_window_hours: 1

@@ -781,6 +781,8 @@ func (b *Bot) Start(ctx context.Context) error {
 	go b.StartSleeperRescanLoop(ctx)
 	// Start background 6h unposted join message cleanup loop
 	go b.StartJoinMessageCleanupLoop(ctx)
+	// Start background photo cache worker for referenced profile photos
+	go b.StartPhotoCacheLoop(ctx)
 
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60

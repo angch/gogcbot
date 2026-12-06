@@ -23,3 +23,6 @@ dev.sh
 # MTProto Sessions & Dumps
 session_dump.json
 existing_members.json
+
+# Cached profile photos
+photo_cache/
