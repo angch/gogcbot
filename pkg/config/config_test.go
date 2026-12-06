@@ -334,3 +334,32 @@ detector:
 		t.Errorf("Expected RepPenalty 30, got %d", cfg.Detector.NewUserRussian.RepPenalty)
 	}
 }
+
+func TestLoadConfig_LegacyAliasDoesNotOverrideDefaults(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "partial_legacy.yaml")
+
+	// Legacy key only sets enabled: false; canonical defaults should remain intact.
+	content := `
+detector:
+  new_user_chinese:
+    enabled: false
+`
+	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write temp config file: %v", err)
+	}
+
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.Detector.NewUserCJK.Enabled {
+		t.Errorf("Expected NewUserCJK.Enabled to be false from legacy new_user_chinese")
+	}
+	if cfg.Detector.NewUserCJK.MinHighUserID != 1000000000 {
+		t.Errorf("Expected default MinHighUserID 1000000000 to be preserved, got %d", cfg.Detector.NewUserCJK.MinHighUserID)
+	}
+	if !cfg.Detector.NewUserRussian.Enabled || cfg.Detector.NewUserRussian.MinHighUserID != 1000000000 {
+		t.Errorf("Expected NewUserRussian defaults to remain intact, got %+v", cfg.Detector.NewUserRussian)
+	}
+}

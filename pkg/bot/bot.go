@@ -854,20 +854,12 @@ func BuildDetector(cfg *config.Config, database *db.DB) *detector.Detector {
 		return det
 	}
 
-	if cfg.Detector.NewUserCJK.Enabled || cfg.Detector.NewUserChinese.Enabled {
-		cjkCfg := cfg.Detector.NewUserCJK
-		if !cjkCfg.Enabled && cfg.Detector.NewUserChinese.Enabled {
-			cjkCfg = cfg.Detector.NewUserChinese
-		}
-		det.RegisterTrigger(detector.NewNewUserCJKTrigger(cjkCfg))
+	if cfg.Detector.NewUserCJK.Enabled {
+		det.RegisterTrigger(detector.NewNewUserCJKTrigger(cfg.Detector.NewUserCJK))
 	}
 
-	if cfg.Detector.NewUserRussian.Enabled || cfg.Detector.NewUserCyrillic.Enabled {
-		rusCfg := cfg.Detector.NewUserRussian
-		if !rusCfg.Enabled && cfg.Detector.NewUserCyrillic.Enabled {
-			rusCfg = cfg.Detector.NewUserCyrillic
-		}
-		det.RegisterTrigger(detector.NewNewUserRussianTrigger(rusCfg))
+	if cfg.Detector.NewUserRussian.Enabled {
+		det.RegisterTrigger(detector.NewNewUserRussianTrigger(cfg.Detector.NewUserRussian))
 	}
 
 	if cfg.Detector.NewUserSpamBio.Enabled {
@@ -881,12 +873,8 @@ func BuildDetector(cfg *config.Config, database *db.DB) *detector.Detector {
 		det.RegisterTrigger(detector.NewNewUserSpamBioTriggerWithKeywords(spamBioCfg, kws...))
 	}
 
-	if cfg.Detector.RedPacketName.Enabled || cfg.Detector.NewUserRedPacket.Enabled {
-		rpCfg := cfg.Detector.RedPacketName
-		if !rpCfg.Enabled && cfg.Detector.NewUserRedPacket.Enabled {
-			rpCfg = cfg.Detector.NewUserRedPacket
-		}
-		det.RegisterTrigger(detector.NewRedPacketNameTrigger(rpCfg))
+	if cfg.Detector.RedPacketName.Enabled {
+		det.RegisterTrigger(detector.NewRedPacketNameTrigger(cfg.Detector.RedPacketName))
 	}
 
 	if cfg.Detector.UsernameAnomaly.Enabled {

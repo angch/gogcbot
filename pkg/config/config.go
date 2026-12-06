@@ -257,137 +257,39 @@ func DefaultConfig() Config {
 	}
 }
 
-func setViperDefaults(v *viper.Viper) {
-	v.SetDefault("telegram_token", "")
-	v.SetDefault("super_admin_id", int64(0))
-	v.SetDefault("moderation_group_id", int64(0))
-	v.SetDefault("db_path", "gogcbot.db")
-	v.SetDefault("log_level", "info")
-	v.SetDefault("cleanup_interval_hours", 1)
+func setViperDefaultsFromConfig(v *viper.Viper, cfg Config) {
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		return
+	}
+	setDefaultsMap(v, "", m)
+}
 
-	v.SetDefault("auto_flag.enabled", true)
-	v.SetDefault("auto_flag.low_rep_threshold", 50)
-	v.SetDefault("auto_flag.flag_on_links", true)
-	v.SetDefault("auto_flag.delete_on_links", true)
-	v.SetDefault("auto_flag.new_user_min_posts", 3)
-	v.SetDefault("auto_flag.blocked_keywords", []string{
-		"crypto giveaway",
-		"t.me/",
-		"whatsapp.com",
-		"fast money",
-		"airdrop",
-		"free rolls",
-	})
+func setDefaultsMap(v *viper.Viper, prefix string, m map[string]any) {
+	for k, val := range m {
+		key := k
+		if prefix != "" {
+			key = prefix + "." + k
+		}
+		if sub, ok := val.(map[string]any); ok {
+			setDefaultsMap(v, key, sub)
+		} else {
+			v.SetDefault(key, val)
+		}
+	}
+}
 
-	v.SetDefault("reputation.default_initial", 0)
-	v.SetDefault("reputation.flag_threshold", 40)
-	v.SetDefault("reputation.approve_bonus", 5)
-	v.SetDefault("reputation.delete_penalty", 10)
-	v.SetDefault("reputation.warn_penalty", 20)
-	v.SetDefault("reputation.mute_penalty", 30)
-	v.SetDefault("reputation.ban_penalty", 50)
-
-	v.SetDefault("detector.enabled", true)
-	v.SetDefault("detector.new_user_cjk.enabled", true)
-	v.SetDefault("detector.new_user_cjk.min_high_user_id", int64(1000000000))
-	v.SetDefault("detector.new_user_cjk.max_reputation", 5)
-	v.SetDefault("detector.new_user_cjk.max_user_posts", 5)
-	v.SetDefault("detector.new_user_cjk.min_cjk_chars", 2)
-	v.SetDefault("detector.new_user_cjk.min_cjk_ratio", 0.15)
-	v.SetDefault("detector.new_user_cjk.rep_penalty", 20)
-
-	v.SetDefault("detector.new_user_chinese.enabled", true)
-	v.SetDefault("detector.new_user_chinese.min_high_user_id", int64(1000000000))
-	v.SetDefault("detector.new_user_chinese.max_reputation", 5)
-	v.SetDefault("detector.new_user_chinese.max_user_posts", 5)
-	v.SetDefault("detector.new_user_chinese.min_chinese_chars", 2)
-	v.SetDefault("detector.new_user_chinese.min_cjk_ratio", 0.15)
-	v.SetDefault("detector.new_user_chinese.rep_penalty", 20)
-
-	v.SetDefault("detector.new_user_russian.enabled", true)
-	v.SetDefault("detector.new_user_russian.min_high_user_id", int64(1000000000))
-	v.SetDefault("detector.new_user_russian.max_reputation", 5)
-	v.SetDefault("detector.new_user_russian.max_user_posts", 5)
-	v.SetDefault("detector.new_user_russian.min_cyrillic_chars", 2)
-	v.SetDefault("detector.new_user_russian.min_cyrillic_ratio", 0.15)
-	v.SetDefault("detector.new_user_russian.rep_penalty", 20)
-
-	v.SetDefault("detector.new_user_cyrillic.enabled", true)
-	v.SetDefault("detector.new_user_cyrillic.min_high_user_id", int64(1000000000))
-	v.SetDefault("detector.new_user_cyrillic.max_reputation", 5)
-	v.SetDefault("detector.new_user_cyrillic.max_user_posts", 5)
-	v.SetDefault("detector.new_user_cyrillic.min_cyrillic_chars", 2)
-	v.SetDefault("detector.new_user_cyrillic.min_cyrillic_ratio", 0.15)
-	v.SetDefault("detector.new_user_cyrillic.rep_penalty", 20)
-
-	v.SetDefault("detector.new_user_spam_bio.enabled", true)
-	v.SetDefault("detector.new_user_spam_bio.max_reputation", 5)
-	v.SetDefault("detector.new_user_spam_bio.max_user_posts", 5)
-	v.SetDefault("detector.new_user_spam_bio.rep_penalty", 20)
-
-	v.SetDefault("detector.red_packet_name.enabled", true)
-	v.SetDefault("detector.red_packet_name.min_high_user_id", int64(1000000000))
-	v.SetDefault("detector.red_packet_name.max_reputation", 5)
-	v.SetDefault("detector.red_packet_name.max_user_posts", 5)
-	v.SetDefault("detector.red_packet_name.min_username_length", 5)
-	v.SetDefault("detector.red_packet_name.min_cjk_ratio", 0.5)
-	v.SetDefault("detector.red_packet_name.min_cjk_chars", 1)
-	v.SetDefault("detector.red_packet_name.rep_penalty", 20)
-
-	v.SetDefault("detector.new_user_red_packet.enabled", true)
-	v.SetDefault("detector.new_user_red_packet.min_high_user_id", int64(1000000000))
-	v.SetDefault("detector.new_user_red_packet.max_reputation", 5)
-	v.SetDefault("detector.new_user_red_packet.max_user_posts", 5)
-	v.SetDefault("detector.new_user_red_packet.min_username_length", 5)
-	v.SetDefault("detector.new_user_red_packet.min_cjk_ratio", 0.5)
-	v.SetDefault("detector.new_user_red_packet.min_cjk_chars", 1)
-	v.SetDefault("detector.new_user_red_packet.rep_penalty", 20)
-
-	v.SetDefault("detector.username_anomaly.enabled", true)
-	v.SetDefault("detector.username_anomaly.min_high_user_id", int64(1000000000))
-	v.SetDefault("detector.username_anomaly.max_reputation", 5)
-	v.SetDefault("detector.username_anomaly.max_user_posts", 5)
-	v.SetDefault("detector.username_anomaly.min_score", 3)
-	v.SetDefault("detector.username_anomaly.flag_only", true)
-	v.SetDefault("detector.username_anomaly.rep_penalty", 20)
-
-	v.SetDefault("detector.profile_name_keyword_ban.enabled", true)
-	v.SetDefault("detector.profile_name_keyword_ban.min_high_user_id", int64(1000000000))
-	v.SetDefault("detector.profile_name_keyword_ban.max_reputation", 5)
-	v.SetDefault("detector.profile_name_keyword_ban.max_user_posts", 5)
-	v.SetDefault("detector.profile_name_keyword_ban.min_score", 3)
-	v.SetDefault("detector.profile_name_keyword_ban.flag_only", true)
-	v.SetDefault("detector.profile_name_keyword_ban.rep_penalty", 20)
-	v.SetDefault("detector.profile_name_keyword_ban.blocked_keywords", []string{"0壹天", "每日", "吴压", "吾思", "兼织"})
-	v.SetDefault("detector.secondary_group.enabled", true)
-	v.SetDefault("detector.secondary_group.max_reputation", 5)
-	v.SetDefault("detector.secondary_group.rep_penalty", 20)
-	v.SetDefault("detector.custom_sticker.enabled", true)
-	v.SetDefault("detector.custom_sticker.max_reputation", 5)
-	v.SetDefault("detector.custom_sticker.rep_penalty", 50)
-	v.SetDefault("detector.new_user_mention.enabled", true)
-	v.SetDefault("detector.new_user_mention.min_high_user_id", int64(0))
-	v.SetDefault("detector.new_user_mention.max_reputation", 5)
-	v.SetDefault("detector.new_user_mention.max_user_posts", 5)
-	v.SetDefault("detector.new_user_mention.rep_penalty", 50)
-	v.SetDefault("detector.profile_risk.enabled", true)
-	v.SetDefault("detector.profile_risk.max_reputation", 5)
-	v.SetDefault("detector.profile_risk.max_user_posts", 5)
-	v.SetDefault("detector.profile_risk.ban_score_threshold", 50)
-	v.SetDefault("detector.profile_risk.flag_score_threshold", 30)
-	v.SetDefault("detector.profile_risk.ban_penalty", 50)
-	v.SetDefault("detector.profile_risk.premium_bias_score", 15)
-	v.SetDefault("detector.profile_risk.fetch_photo", true)
-	v.SetDefault("shieldy.enabled", true)
-	v.SetDefault("shieldy.rep_bonus", 5)
-	v.SetDefault("shieldy.max_messages", 5)
-	v.SetDefault("shieldy.recheck_delay_minutes", 6)
-	v.SetDefault("sleeper_rescan.enabled", true)
-	v.SetDefault("sleeper_rescan.max_reputation", 5)
-	v.SetDefault("sleeper_rescan.fast_interval_minutes", 5)
-	v.SetDefault("sleeper_rescan.fast_window_hours", 1)
-	v.SetDefault("sleeper_rescan.slow_interval_minutes", 60)
-	v.SetDefault("sleeper_rescan.slow_window_hours", 24)
+func applyLegacyAlias(v *viper.Viper, legacyKey, canonicalKey string, target any) {
+	if !v.InConfig(legacyKey) || v.InConfig(canonicalKey) {
+		return
+	}
+	if sub := v.Sub(legacyKey); sub != nil {
+		_ = sub.Unmarshal(target)
+	}
 }
 
 // LoadConfig reads configuration from file or environment variables via Viper.
@@ -398,7 +300,7 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
-	setViperDefaults(v)
+	setViperDefaultsFromConfig(v, DefaultConfig())
 
 	if cfgFile != "" {
 		v.SetConfigFile(cfgFile)
@@ -420,17 +322,9 @@ func LoadConfig(cfgFile string) (*Config, error) {
 		return nil, fmt.Errorf("unable to decode config into struct: %w", err)
 	}
 
-	if (v.InConfig("detector.new_user_chinese") || cfg.Detector.NewUserChinese.MinHighUserID != 0 || cfg.Detector.NewUserChinese.RepPenalty != 0) && !v.InConfig("detector.new_user_cjk") {
-		cfg.Detector.NewUserCJK = cfg.Detector.NewUserChinese
-	}
-
-	if (v.InConfig("detector.new_user_cyrillic") || cfg.Detector.NewUserCyrillic.MinHighUserID != 0 || cfg.Detector.NewUserCyrillic.RepPenalty != 0) && !v.InConfig("detector.new_user_russian") {
-		cfg.Detector.NewUserRussian = cfg.Detector.NewUserCyrillic
-	}
-
-	if (v.InConfig("detector.new_user_red_packet") || cfg.Detector.NewUserRedPacket.MinHighUserID != 0 || cfg.Detector.NewUserRedPacket.RepPenalty != 0) && !v.InConfig("detector.red_packet_name") {
-		cfg.Detector.RedPacketName = cfg.Detector.NewUserRedPacket
-	}
+	applyLegacyAlias(v, "detector.new_user_chinese", "detector.new_user_cjk", &cfg.Detector.NewUserCJK)
+	applyLegacyAlias(v, "detector.new_user_cyrillic", "detector.new_user_russian", &cfg.Detector.NewUserRussian)
+	applyLegacyAlias(v, "detector.new_user_red_packet", "detector.red_packet_name", &cfg.Detector.RedPacketName)
 
 	return &cfg, nil
 }
