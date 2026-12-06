@@ -27,6 +27,10 @@ type ProfileNameKeywordBanConfig struct {
 	// BlockedKeywords are spam words matched against the homoglyph-normalized
 	// profile name. Values must already be in normalized form.
 	BlockedKeywords []string `mapstructure:"blocked_keywords" yaml:"blocked_keywords"`
+	// ZeroToleranceKeywords are high-severity illicit/CSAM keywords matched
+	// against profile name, bio, and linked channel fields; a match always
+	// triggers an immediate ban regardless of FlagOnly.
+	ZeroToleranceKeywords []string `mapstructure:"zero_tolerance_keywords" yaml:"zero_tolerance_keywords"`
 }
 
 // ProfileNameKeywordBanTrigger detects brand new, high-ID, low-rep users whose
@@ -55,6 +59,34 @@ func (t *ProfileNameKeywordBanTrigger) IsEnabled() bool {
 func (t *ProfileNameKeywordBanTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, error) {
 	if !t.IsEnabled() || !MatchesCohort(ctx, t.cfg.MinHighUserID, t.cfg.MaxReputation, t.cfg.MaxUserPosts) {
 		return &TriggerResult{Triggered: false}, nil
+	}
+
+	// Zero-tolerance check across display name, bio, and linked channel fields.
+	if len(t.cfg.ZeroToleranceKeywords) > 0 {
+		combined := strings.Join([]string{
+			ctx.DisplayName(),
+			ctx.UserBio,
+			ctx.PersonalChatTitle,
+			ctx.BusinessIntro,
+		}, " ")
+		if ProfileNameKeywordBanScore(combined, t.cfg.ZeroToleranceKeywords) >= 3 {
+			penalty := t.cfg.RepPenalty
+			if penalty < 50 {
+				penalty = 50
+			}
+			reason := "Detection trigger (profile_name_keyword_ban): High-ID new user matched zero-tolerance illicit profile keyword"
+			return &TriggerResult{
+				Triggered: true,
+				TriggerID: t.ID(),
+				Reason:    reason,
+				Actions: []Action{
+					{Type: ActionFlagMessage, Reason: reason},
+					{Type: ActionDeleteMessage, Reason: reason},
+					{Type: ActionBanUser, Reason: reason},
+					{Type: ActionAdjustReputation, RepDelta: -penalty, Reason: reason},
+				},
+			}, nil
+		}
 	}
 
 	name := ctx.DisplayName()

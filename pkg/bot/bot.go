@@ -892,7 +892,17 @@ func BuildDetector(cfg *config.Config, database *db.DB) *detector.Detector {
 	}
 
 	if cfg.Detector.ProfileNameKeywordBan.Enabled {
-		det.RegisterTrigger(detector.NewProfileNameKeywordBanTrigger(cfg.Detector.ProfileNameKeywordBan))
+		pnCfg := cfg.Detector.ProfileNameKeywordBan
+		if database != nil {
+			if snippets, err := database.GetAllSpamSnippets(); err == nil {
+				for _, s := range snippets {
+					if s.Category == "zero_tolerance" && strings.TrimSpace(s.Snippet) != "" {
+						pnCfg.ZeroToleranceKeywords = append(pnCfg.ZeroToleranceKeywords, s.Snippet)
+					}
+				}
+			}
+		}
+		det.RegisterTrigger(detector.NewProfileNameKeywordBanTrigger(pnCfg))
 	}
 
 	if cfg.Detector.NonsenseBio.Enabled {
@@ -911,7 +921,71 @@ func BuildDetector(cfg *config.Config, database *db.DB) *detector.Detector {
 		det.RegisterTrigger(detector.NewNewUserMentionTrigger(cfg.Detector.NewUserMention))
 	}
 
+	if cfg.Detector.StatisticalProfile.Enabled && database != nil {
+		if model := trainStatisticalProfileModelFromDB(database, cfg.Detector.StatisticalProfile.MinDF); model != nil {
+			det.RegisterTrigger(detector.NewStatisticalProfileTrigger(cfg.Detector.StatisticalProfile, model))
+		}
+	}
+
 	return det
+}
+
+func trainStatisticalProfileModelFromDB(database *db.DB, minDF int) *detector.StatisticalProfileModel {
+	var samples []detector.ProfileSample
+	seenGood := make(map[int64]bool)
+
+	if kgUsers, err := database.GetKnownGoodUsers(); err == nil {
+		for _, kg := range kgUsers {
+			seenGood[kg.UserID] = true
+			samples = append(samples, detector.ProfileSample{
+				Username:             kg.Username,
+				DisplayName:          kg.DisplayName(),
+				Bio:                  kg.Bio,
+				PersonalChatTitle:    kg.PersonalChatTitle,
+				PersonalChatUsername: kg.PersonalChatUsername,
+				BusinessIntro:        kg.BusinessIntro,
+				IsBad:                false,
+			})
+		}
+	}
+	if estUsers, err := database.GetUsersWithReputationAbove(5); err == nil {
+		for _, u := range estUsers {
+			if u.IsBanned || seenGood[u.UserID] {
+				continue
+			}
+			seenGood[u.UserID] = true
+			var bio, pct, pcu, bi string
+			if p, err := database.GetUserProfile(u.UserID); err == nil && p != nil {
+				bio = p.Bio
+				pct = p.PersonalChatTitle
+				pcu = p.PersonalChatUsername
+				bi = p.BusinessIntro
+			}
+			samples = append(samples, detector.ProfileSample{
+				Username:             u.Username,
+				DisplayName:          u.DisplayName(),
+				Bio:                  bio,
+				PersonalChatTitle:    pct,
+				PersonalChatUsername: pcu,
+				BusinessIntro:        bi,
+				IsBad:                false,
+			})
+		}
+	}
+	if kbUsers, err := database.GetKnownBadUsers(); err == nil {
+		for _, kb := range kbUsers {
+			samples = append(samples, detector.ProfileSample{
+				Username:             kb.Username,
+				DisplayName:          kb.DisplayName(),
+				Bio:                  kb.Bio,
+				PersonalChatTitle:    kb.PersonalChatTitle,
+				PersonalChatUsername: kb.PersonalChatUsername,
+				BusinessIntro:        kb.BusinessIntro,
+				IsBad:                true,
+			})
+		}
+	}
+	return detector.TrainStatisticalProfileModel(samples, minDF, 1.0)
 }
 
 // CheckSecondaryGroupAndPrimaryMembership verifies if the given chat is a secondary group,

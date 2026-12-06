@@ -114,6 +114,12 @@ func (t *NewUserSpamBioTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, e
 		matched = append(matched, fmt.Sprintf("spammy_channel_username:@%s", cleanHandle))
 	}
 
+	for _, handle := range extractBioMentions(ctx.UserBio) {
+		if db.IsSpammyUsername(handle) {
+			matched = append(matched, fmt.Sprintf("spammy_bio_username:@%s", handle))
+		}
+	}
+
 	if len(matched) == 0 {
 		return &TriggerResult{Triggered: false}, nil
 	}
@@ -151,4 +157,40 @@ func (t *NewUserSpamBioTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, e
 		Reason:    reason,
 		Actions:   actions,
 	}, nil
+}
+
+// extractBioMentions extracts Telegram @username handles from text, ignoring email addresses.
+func extractBioMentions(text string) []string {
+	var handles []string
+	seen := make(map[string]bool)
+	for i := 0; i < len(text); i++ {
+		if text[i] != '@' {
+			continue
+		}
+		if i > 0 {
+			prev := text[i-1]
+			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' || prev == '.' {
+				continue
+			}
+		}
+		j := i + 1
+		for j < len(text) {
+			c := text[j]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+				j++
+			} else {
+				break
+			}
+		}
+		if j-i-1 >= 4 {
+			handle := text[i+1 : j]
+			lower := strings.ToLower(handle)
+			if !seen[lower] {
+				seen[lower] = true
+				handles = append(handles, handle)
+			}
+		}
+		i = j - 1
+	}
+	return handles
 }

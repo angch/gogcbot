@@ -61,8 +61,9 @@ type DetectorConfig struct {
 	NonsenseBio           detector.NonsenseBioTriggerConfig     `mapstructure:"nonsense_bio" yaml:"nonsense_bio,omitempty"`
 	SecondaryGroup        detector.SecondaryGroupTriggerConfig  `mapstructure:"secondary_group" yaml:"secondary_group,omitempty"`
 	CustomSticker         detector.CustomStickerTriggerConfig   `mapstructure:"custom_sticker" yaml:"custom_sticker,omitempty"`
-	NewUserMention        detector.NewUserMentionTriggerConfig  `mapstructure:"new_user_mention" yaml:"new_user_mention,omitempty"`
-	ProfileRisk           detector.ProfileRiskTriggerConfig     `mapstructure:"profile_risk" yaml:"profile_risk,omitempty"`
+	NewUserMention        detector.NewUserMentionTriggerConfig     `mapstructure:"new_user_mention" yaml:"new_user_mention,omitempty"`
+	ProfileRisk           detector.ProfileRiskTriggerConfig        `mapstructure:"profile_risk" yaml:"profile_risk,omitempty"`
+	StatisticalProfile    detector.StatisticalProfileTriggerConfig `mapstructure:"statistical_profile" yaml:"statistical_profile,omitempty"`
 }
 
 // AutoFlagConfig defines automated moderation rules and keyword detection thresholds.
@@ -208,6 +209,16 @@ func DefaultConfig() Config {
 				BanPenalty:         50,
 				PremiumBiasScore:   15,
 				FetchPhoto:         true,
+			},
+			StatisticalProfile: detector.StatisticalProfileTriggerConfig{
+				Enabled:       true,
+				MinHighUserID: 1000000000,
+				MaxReputation: 5,
+				MaxUserPosts:  5,
+				BanThreshold:  0.98,
+				FlagThreshold: 0.90,
+				MinDF:         2,
+				RepPenalty:    50,
 			},
 		},
 		Shieldy: ShieldyConfig{

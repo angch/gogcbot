@@ -129,7 +129,7 @@ func UsernameAnomalyScore(username string) int {
 		return 0
 	}
 
-	var upperCount, vowelCount, totalLen int
+	var upperCount, lowerCount, vowelCount, totalLen int
 
 	for _, r := range username {
 		totalLen++
@@ -139,6 +139,8 @@ func UsernameAnomalyScore(username string) int {
 		}
 		if r >= 'A' && r <= 'Z' {
 			upperCount++
+		} else if r >= 'a' && r <= 'z' {
+			lowerCount++
 		}
 	}
 
@@ -148,7 +150,10 @@ func UsernameAnomalyScore(username string) int {
 	}
 
 	score := 0
-	if totalLen > 0 && (float64(upperCount)/float64(totalLen) >= 0.50 || (float64(upperCount)/float64(totalLen) >= 0.25 && hasConsecutiveUpper(username))) {
+	// Mixed-case autogen signature requires both uppercase and lowercase letters
+	// and length >= 10 so short/ALL-CAPS handles like "ALL_CAPS_TAG", "Short_AB", "Short0XY"
+	// are not penalized as mixed-case autogen.
+	if totalLen >= 10 && lowerCount > 0 && (float64(upperCount)/float64(totalLen) >= 0.50 || (float64(upperCount)/float64(totalLen) >= 0.25 && hasConsecutiveUpper(username))) {
 		score += 3
 	}
 	if vowelRatio < vowelGateThreshold {
@@ -158,7 +163,7 @@ func UsernameAnomalyScore(username string) int {
 	case inter >= 2:
 		score += 3
 	case inter == 1:
-		score += 2
+		score += 1
 	}
 	// The entropy signal: high diversity + vowel-starved isolates long,
 	// uniformly-random autogen handles (e.g. "qtdulcljcptk6950").

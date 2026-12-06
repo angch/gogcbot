@@ -239,3 +239,54 @@ func TestNewUserSpamBioTrigger_ObfuscatedSeparators(t *testing.T) {
 		})
 	}
 }
+
+func TestNewUserSpamBioTrigger_BioMentionHandle(t *testing.T) {
+	trig := NewNewUserSpamBioTrigger(NewUserSpamBioTriggerConfig{
+		Enabled:       true,
+		MaxReputation: 5,
+		MaxUserPosts:  5,
+		RepPenalty:    20,
+	})
+
+	tests := []struct {
+		name          string
+		bio           string
+		wantTriggered bool
+		wantReasonSub string
+	}{
+		{
+			name:          "Spammy @handle in bio triggers",
+			bio:           "If you need a video, please contact @SPAM99999",
+			wantTriggered: true,
+			wantReasonSub: "spammy_bio_username:@SPAM99999",
+		},
+		{
+			name:          "Normal @handle in bio does not trigger",
+			bio:           "Go developer, contact @golangdev",
+			wantTriggered: false,
+		},
+		{
+			name:          "Email address in bio is ignored",
+			bio:           "Reach me at dev@company123.com",
+			wantTriggered: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := trig.Evaluate(&TriggerContext{
+				User:    &db.User{UserID: 9000000001, Reputation: 0},
+				UserBio: tc.bio,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.Triggered != tc.wantTriggered {
+				t.Fatalf("Triggered = %v, want %v (reason: %s)", res.Triggered, tc.wantTriggered, res.Reason)
+			}
+			if tc.wantReasonSub != "" && !strings.Contains(res.Reason, tc.wantReasonSub) {
+				t.Errorf("expected reason %q to contain %q", res.Reason, tc.wantReasonSub)
+			}
+		})
+	}
+}

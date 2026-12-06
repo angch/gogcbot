@@ -231,4 +231,58 @@ func TestProfileRiskTrigger_Evaluate(t *testing.T) {
 			t.Errorf("expected high rep user not to trigger")
 		}
 	})
+
+	t.Run("Stuffed mixed-script name with suggestive emojis and bio solicitation triggers ban", func(t *testing.T) {
+		photo := AnalyzeProfilePhoto(makeTestPNG(200, 200, false))
+		ctx := &TriggerContext{
+			User: &db.User{
+				UserID:     9000000001,
+				FirstName:  "Promo account 👅 item1 👩 item2 beauty 👄 item3 💋",
+				LastName:   "👙測試一 測試二 測試三 測試四 各種測試文字👅",
+				Reputation: 0,
+			},
+			UserBio:       "If you need a video, please contact @SPAM99999",
+			HasPhoto:      true,
+			PhotoCount:    1,
+			PhotoAnalysis: photo,
+		}
+		res, err := trig.Evaluate(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.Triggered {
+			t.Fatalf("expected structural profile_risk to trigger ban")
+		}
+		hasBan := false
+		for _, act := range res.Actions {
+			if act.Type == ActionBanUser {
+				hasBan = true
+			}
+		}
+		if !hasBan {
+			t.Errorf("expected ActionBanUser, got %+v", res.Actions)
+		}
+	})
+
+	t.Run("Normal new user with emoji in name and clean bio does not trigger", func(t *testing.T) {
+		photo := AnalyzeProfilePhoto(makeTestPNG(200, 200, false))
+		ctx := &TriggerContext{
+			User: &db.User{
+				UserID:     7151464399,
+				FirstName:  "Alice 🚀",
+				Username:   "alice_go",
+				Reputation: 0,
+			},
+			UserBio:       "Gopher & Rustacean",
+			HasPhoto:      true,
+			PhotoAnalysis: photo,
+		}
+		res, err := trig.Evaluate(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Triggered {
+			t.Errorf("expected normal user not to trigger, got %+v", res)
+		}
+	})
 }

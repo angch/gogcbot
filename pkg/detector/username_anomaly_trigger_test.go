@@ -7,12 +7,14 @@ import (
 	"github.com/angch/gogcbot/pkg/db"
 )
 
-// Clean usernames (human-chosen) — must score below threshold.
+// Clean usernames (human-chosen + synthetic edge-case patterns) — must score below threshold.
 var cleanUsernames = []string{
 	"angch", "axslice", "azuanz", "gammarayburster", "geodome", "gmhafiz",
 	"han_yuji", "iconsumebugs", "leowmjw", "mynameisnotjackiechan", "pickfire",
 	"ragibkl", "realityredefined", "seventhpotato", "Sharuzzaman", "syahflutist",
 	"teohhanhui", "yasaikun", "zhengqunkoo", "zypeh",
+	// Synthetic edge-case patterns: ALL-CAPS, short suffix tags, single buried digit
+	"ALL_CAPS_TAG", "ALL_CAPS_NAME", "Short_AB", "Short0XY", "WORD_six", "Word5n", "Model99A1",
 }
 
 // Banned usernames (auto-generated/farmed) and their true UsernameAnomalyScore.

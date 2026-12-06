@@ -179,3 +179,45 @@ func TestProfileNameKeywordBanTrigger_BanMode(t *testing.T) {
 		t.Errorf("ban mode actions incomplete: %#v", res.Actions)
 	}
 }
+
+func TestProfileNameKeywordBanTrigger_ZeroTolerance(t *testing.T) {
+	cfg := ProfileNameKeywordBanConfig{
+		Enabled:               true,
+		MinHighUserID:         1000000000,
+		MaxReputation:         5,
+		MaxUserPosts:          5,
+		MinScore:              3,
+		FlagOnly:              true, // Even with FlagOnly: true, zero-tolerance keywords must ban immediately
+		BlockedKeywords:       spamProfileKeywords,
+		ZeroToleranceKeywords: []string{"illicit_kw_1", "illicit_kw_2"},
+	}
+	trig := NewProfileNameKeywordBanTrigger(cfg)
+
+	res, err := trig.Evaluate(&TriggerContext{
+		IsNewUser: true,
+		User:      &db.User{UserID: 9000000001, Reputation: 0, FirstName: "Test", LastName: "illicit_kw_2"},
+		UserBio:   "contact @SPAM99999",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Triggered {
+		t.Fatal("expected zero-tolerance keyword to trigger")
+	}
+	hasBan := false
+	repDelta := 0
+	for _, a := range res.Actions {
+		if a.Type == ActionBanUser {
+			hasBan = true
+		}
+		if a.Type == ActionAdjustReputation {
+			repDelta = a.RepDelta
+		}
+	}
+	if !hasBan {
+		t.Errorf("expected ActionBanUser even with FlagOnly=true, got %#v", res.Actions)
+	}
+	if repDelta > -50 {
+		t.Errorf("expected rep penalty <= -50, got %d", repDelta)
+	}
+}
