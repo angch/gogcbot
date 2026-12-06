@@ -16,6 +16,7 @@ import (
 var (
 	shieldyUsernameRegex = regexp.MustCompile(`@([a-zA-Z0-9_]{4,})`)
 	botMentionRegex      = regexp.MustCompile(`(?i)@([a-zA-Z0-9_]{3,32}bot)\b`)
+	usernameMentionRegex = regexp.MustCompile(`(?i)@([a-zA-Z0-9_]{3,32})\b`)
 	// webLinkRegex aggressively matches URLs with schemes, Telegram links, or common domain formats
 	webLinkRegex = regexp.MustCompile(`(?i)(?:https?://|ftp://|tg://|t\.me/|telegram\.me/|telegram\.dog/|www\.)\S+|(?:[a-zA-Z0-9-]+\.)+(?:com|org|net|xyz|top|io|cc|co|info|site|online|vip|app|link|club|shop|live|dev|biz|pro|space|store|trade|click|fun|icu|work|tech|chat|news|tv|ru|cn|asia)\b(?:/[^\s]*)?|(?:[a-zA-Z0-9-]+\.)+me/[^\s]*`)
 )
@@ -108,39 +109,7 @@ func (b *Bot) handleChatMemberUpdate(cmu *tgbotapi.ChatMemberUpdated) {
 	}
 
 	// Check if username or user ID is in ban list, or invited by a banned user
-	bannedUsername := false
-	var banRec *db.BannedUsernameRecord
-	if cmu.NewChatMember.User.UserName != "" {
-		bannedUsername, banRec, _ = b.db.IsUsernameBanned(cmu.NewChatMember.User.UserName)
-	}
-	bannedUserID, banRecID, _ := b.db.IsUserIDBannedInBanList(userID)
-	invitedByBanned, inviterID, _ := b.db.IsInvitedByBannedUser(userID)
-
-	if bannedUsername || bannedUserID || invitedByBanned {
-		reason := "matches ban list"
-		inviterRef := int64(0)
-		if banRec != nil && banRec.Reason != "" {
-			reason = banRec.Reason
-			inviterRef = banRec.BannedByUserID
-		} else if banRecID != nil && banRecID.Reason != "" {
-			reason = banRecID.Reason
-			inviterRef = banRecID.BannedByUserID
-		} else if invitedByBanned {
-			reason = fmt.Sprintf("Invited by banned user %d", inviterID)
-			inviterRef = inviterID
-		}
-		log.Printf("[ChatMemberUpdate Alert] User/Bot %d (@%s) matches ban list (%s). Enforcing autoban...",
-			userID, cmu.NewChatMember.User.UserName, reason)
-		_ = b.db.SetUserBanned(userID, true)
-		if cmu.NewChatMember.User.UserName != "" {
-			_ = b.db.UpdateBannedUsernameUserID(cmu.NewChatMember.User.UserName, userID)
-		}
-		if inviterRef != 0 {
-			_ = b.db.RecordUserInvite(inviterRef, userID, chatID)
-		}
-		b.DeleteShieldyMessagesForUser(chatID, userID, cmu.NewChatMember.User.UserName)
-		_ = b.BanUserAcrossAllGroups(userID, chatID)
-		_ = b.db.SetReputation(userID, -50, fmt.Sprintf("Autoban: in ban list (%s)", reason), 0)
+	if b.checkAndEnforceBanList(chatID, cmu.NewChatMember.User, nil, nil, "", false) {
 		return
 	}
 
@@ -255,58 +224,7 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		}
 	} else if chat.IsGroup() || chat.IsSuperGroup() {
 		// Check if this user/bot is in ban list (pre-banned bot, spammer invitee, or banned username)
-		bannedUsername, bRec, _ := b.db.IsUsernameBanned(msg.From.UserName)
-		bannedUserID, bRecID, _ := b.db.IsUserIDBannedInBanList(user.UserID)
-		invitedByBanned, inviterID, _ := b.db.IsInvitedByBannedUser(user.UserID)
-
-		if bannedUsername || bannedUserID || invitedByBanned {
-			reasonStr := "pre-banned bot/username in ban list"
-			inviterRefID := int64(0)
-			if bRec != nil && bRec.Reason != "" {
-				reasonStr = bRec.Reason
-				inviterRefID = bRec.BannedByUserID
-			} else if bRecID != nil && bRecID.Reason != "" {
-				reasonStr = bRecID.Reason
-				inviterRefID = bRecID.BannedByUserID
-			} else if invitedByBanned {
-				reasonStr = fmt.Sprintf("Invited by banned user %d", inviterID)
-				inviterRefID = inviterID
-			}
-
-			log.Printf("[Banned User/Bot Message] User/Bot %d (@%s) matches ban list (%s). Deleting message %d and autobanning across groups...",
-				user.UserID, user.Username, reasonStr, msg.MessageID)
-
-			_ = b.db.SetUserBanned(user.UserID, true)
-			if user.Username != "" {
-				_ = b.db.UpdateBannedUsernameUserID(user.Username, user.UserID)
-			}
-			if inviterRefID != 0 {
-				_ = b.db.RecordUserInvite(inviterRefID, user.UserID, chat.ID)
-			}
-			user.IsBanned = true
-
-			_ = b.DeleteGroupMessage(chat.ID, msg.MessageID)
-			if msg.ForwardFromMessageID > 0 {
-				targetChat := chat.ID
-				if msg.ForwardFromChat != nil && msg.ForwardFromChat.ID != 0 {
-					targetChat = msg.ForwardFromChat.ID
-				}
-				_ = b.DeleteGroupMessage(targetChat, msg.ForwardFromMessageID)
-			}
-			b.DeleteShieldyMessagesForUser(chat.ID, user.UserID, user.Username)
-			b.DeleteRecentMessagesForUser(user.UserID, chat.ID)
-			_ = b.BanUserAcrossAllGroups(user.UserID, chat.ID)
-			_ = b.db.SetReputation(user.UserID, -50, fmt.Sprintf("Autoban: in ban list (%s)", reasonStr), 0)
-			user.Reputation = -50
-
-			alertMsg := &db.Message{
-				ChatID:    chat.ID,
-				MessageID: msg.MessageID,
-				UserID:    user.UserID,
-				Text:      fmt.Sprintf("[Autoban]: Banned user/bot @%s sent message %d: %q (%s)", user.Username, msg.MessageID, text, reasonStr),
-				CreatedAt: time.Now(),
-			}
-			_ = b.SendTriggerBanAlert(chat.ID, user, alertMsg, fmt.Sprintf("Autoban: in ban list (%s)", reasonStr))
+		if b.checkAndEnforceBanList(chat.ID, msg.From, user, msg, text, true) {
 			return
 		}
 
@@ -353,19 +271,7 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 	hasMedia := msg.Photo != nil || msg.Video != nil || msg.Document != nil || msg.Audio != nil || msg.Animation != nil || msg.Sticker != nil || msg.Voice != nil || msg.VideoNote != nil
 	hasLinks := containsLinks(msg)
 
-	var stickerInfo *db.StickerInfo
-	if msg.Sticker != nil {
-		stickerInfo = &db.StickerInfo{
-			SetName:      msg.Sticker.SetName,
-			FileID:       msg.Sticker.FileID,
-			FileUniqueID: msg.Sticker.FileUniqueID,
-			Emoji:        msg.Sticker.Emoji,
-			Width:        msg.Sticker.Width,
-			Height:       msg.Sticker.Height,
-			FileSize:     msg.Sticker.FileSize,
-			IsAnimated:   msg.Sticker.IsAnimated,
-		}
-	}
+	stickerInfo := extractStickerInfo(msg.Sticker)
 
 	groupName := chat.Title
 	if groupName == "" {
@@ -573,52 +479,15 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 					b.ExecuteActions(chat.ID, user, dbMsg, res.Actions)
 					for _, act := range res.Actions {
 						if act.Type == detector.ActionBanUser {
+							seenBots := make(map[string]bool)
 							for _, m := range botMentions {
 								if len(m) > 1 {
-									botName := m[1]
-									botUID := int64(0)
-									if u, err := b.db.GetUserByUsername(botName); err == nil && u != nil && u.UserID != user.UserID {
-										botUID = u.UserID
-									}
-									_ = b.db.AddBannedUsername(botName, botUID, user.UserID, chat.ID, fmt.Sprintf("Mentioned by banned user %d (@%s)", user.UserID, user.Username), true)
-									_ = b.db.AddKnownBadUser(&db.KnownBadUser{
-										Username:  botName,
-										Pattern:   "@" + botName,
-										BanReason: fmt.Sprintf("Mentioned by banned user %d (@%s)", user.UserID, user.Username),
-										Source:    "mentioned_bot",
-									})
-									if botUID != 0 {
-										_ = b.db.RecordUserInvite(user.UserID, botUID, chat.ID)
-										_ = b.db.SetUserBanned(botUID, true)
-										_ = b.BanUserAcrossAllGroups(botUID, chat.ID)
-										b.DeleteRecentMessagesForUser(botUID, chat.ID)
-										b.DeleteShieldyMessagesForUser(chat.ID, botUID, botName)
-									}
+									b.banMentionedBot(chat.ID, user, m[1], 0, seenBots)
 								}
 							}
 							for _, m := range tCtx.MentionedEntities {
 								if m.IsBot && m.Username != "" {
-									botUID := m.UserID
-									if botUID == 0 {
-										if u, err := b.db.GetUserByUsername(m.Username); err == nil && u != nil && u.UserID != 0 {
-											botUID = u.UserID
-										}
-									}
-									_ = b.db.AddBannedUsername(m.Username, botUID, user.UserID, chat.ID, fmt.Sprintf("Mentioned by banned user %d (@%s)", user.UserID, user.Username), true)
-									log.Printf("[Bot BanList] Listed mentioned bot @%s in ban list (invited by user %d in chat %d)", m.Username, user.UserID, chat.ID)
-									_ = b.db.AddKnownBadUser(&db.KnownBadUser{
-										Username:  m.Username,
-										Pattern:   "@" + m.Username,
-										BanReason: fmt.Sprintf("Mentioned by banned user %d (@%s)", user.UserID, user.Username),
-										Source:    "mentioned_bot",
-									})
-									if botUID != 0 {
-										_ = b.db.RecordUserInvite(user.UserID, botUID, chat.ID)
-										_ = b.db.SetUserBanned(botUID, true)
-										_ = b.BanUserAcrossAllGroups(botUID, chat.ID)
-										b.DeleteRecentMessagesForUser(botUID, chat.ID)
-										b.DeleteShieldyMessagesForUser(chat.ID, botUID, m.Username)
-									}
+									b.banMentionedBot(chat.ID, user, m.Username, m.UserID, seenBots)
 								} else if m.UserID != 0 {
 									_ = b.db.RecordUserInvite(user.UserID, m.UserID, chat.ID)
 								}
@@ -970,54 +839,7 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 	}
 
 	// Check if this username or user ID is in the ban list, or invited by a banned user
-	bannedUsername := false
-	var banRec *db.BannedUsernameRecord
-	if tgUser.UserName != "" {
-		bannedUsername, banRec, _ = b.db.IsUsernameBanned(tgUser.UserName)
-	}
-	bannedUserID, banRecID, _ := b.db.IsUserIDBannedInBanList(user.UserID)
-	invitedByBanned, bannedInviterID, _ := b.db.IsInvitedByBannedUser(user.UserID)
-
-	if bannedUsername || bannedUserID || invitedByBanned {
-		reasonStr := "pre-banned in ban list"
-		inviterRef := int64(0)
-		if banRec != nil && banRec.Reason != "" {
-			reasonStr = banRec.Reason
-			inviterRef = banRec.BannedByUserID
-		} else if banRecID != nil && banRecID.Reason != "" {
-			reasonStr = banRecID.Reason
-			inviterRef = banRecID.BannedByUserID
-		} else if invitedByBanned {
-			reasonStr = fmt.Sprintf("Invited by banned user %d", bannedInviterID)
-			inviterRef = bannedInviterID
-		}
-
-		log.Printf("[Bot Autoban] Joining user/bot %d (@%s) matches ban list (%s). Autobanning...",
-			tgUser.ID, tgUser.UserName, reasonStr)
-		_ = b.db.SetUserBanned(tgUser.ID, true)
-		if tgUser.UserName != "" {
-			_ = b.db.UpdateBannedUsernameUserID(tgUser.UserName, tgUser.ID)
-		}
-		if inviterRef != 0 {
-			_ = b.db.RecordUserInvite(inviterRef, tgUser.ID, chatID)
-		}
-		user.IsBanned = true
-		if joinMsg != nil {
-			_ = b.DeleteGroupMessage(chatID, joinMsg.MessageID)
-		}
-		b.DeleteShieldyMessagesForUser(chatID, user.UserID, user.Username)
-		b.DeleteRecentMessagesForUser(user.UserID, chatID)
-		_ = b.BanUserAcrossAllGroups(user.UserID, chatID)
-		_ = b.db.SetReputation(user.UserID, -50, fmt.Sprintf("Autoban: in ban list (%s)", reasonStr), 0)
-		user.Reputation = -50
-		alertMsg := &db.Message{
-			ChatID:    chatID,
-			MessageID: 0,
-			UserID:    user.UserID,
-			Text:      fmt.Sprintf("[Autoban]: Joining user/bot @%s matched ban list (%s)", tgUser.UserName, reasonStr),
-			CreatedAt: time.Now(),
-		}
-		_ = b.SendTriggerBanAlert(chatID, user, alertMsg, fmt.Sprintf("Autoban: in ban list (%s)", reasonStr))
+	if b.checkAndEnforceBanList(chatID, tgUser, user, joinMsg, "", true) {
 		return
 	}
 
@@ -1246,8 +1068,7 @@ func (b *Bot) ExtractMentionedEntities(msg *tgbotapi.Message, text string, chatI
 	}
 
 	// 2. Scan plain text for @username regex
-	re := regexp.MustCompile(`(?i)@([a-zA-Z0-9_]{3,32})\b`)
-	matches := re.FindAllStringSubmatch(text, -1)
+	matches := usernameMentionRegex.FindAllStringSubmatch(text, -1)
 	for _, m := range matches {
 		if len(m) > 1 {
 			addUsername(m[1], false, 0)
@@ -1315,4 +1136,141 @@ func (b *Bot) ExtractMentionedEntities(msg *tgbotapi.Message, text string, chatI
 	}
 
 	return results
+}
+
+func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser *db.User, msg *tgbotapi.Message, text string, sendAlert bool) bool {
+	if tgUser == nil {
+		return false
+	}
+	var bannedUsername bool
+	var bRec *db.BannedUsernameRecord
+	if tgUser.UserName != "" {
+		bannedUsername, bRec, _ = b.db.IsUsernameBanned(tgUser.UserName)
+	}
+	bannedUserID, bRecID, _ := b.db.IsUserIDBannedInBanList(tgUser.ID)
+	invitedByBanned, inviterID, _ := b.db.IsInvitedByBannedUser(tgUser.ID)
+
+	if !bannedUsername && !bannedUserID && !invitedByBanned {
+		return false
+	}
+
+	reasonStr := "matches ban list"
+	inviterRef := int64(0)
+	if bRec != nil && bRec.Reason != "" {
+		reasonStr = bRec.Reason
+		inviterRef = bRec.BannedByUserID
+	} else if bRecID != nil && bRecID.Reason != "" {
+		reasonStr = bRecID.Reason
+		inviterRef = bRecID.BannedByUserID
+	} else if invitedByBanned {
+		reasonStr = fmt.Sprintf("Invited by banned user %d", inviterID)
+		inviterRef = inviterID
+	}
+
+	log.Printf("[Bot Autoban] User/Bot %d (@%s) matches ban list (%s). Enforcing autoban in chat %d...",
+		tgUser.ID, tgUser.UserName, reasonStr, chatID)
+
+	_ = b.db.SetUserBanned(tgUser.ID, true)
+	if tgUser.UserName != "" {
+		_ = b.db.UpdateBannedUsernameUserID(tgUser.UserName, tgUser.ID)
+	}
+	if inviterRef != 0 {
+		_ = b.db.RecordUserInvite(inviterRef, tgUser.ID, chatID)
+	}
+	if dbUser != nil {
+		dbUser.IsBanned = true
+		dbUser.Reputation = -50
+	}
+
+	if msg != nil {
+		_ = b.DeleteGroupMessage(chatID, msg.MessageID)
+		if msg.ForwardFromMessageID > 0 {
+			targetChat := chatID
+			if msg.ForwardFromChat != nil && msg.ForwardFromChat.ID != 0 {
+				targetChat = msg.ForwardFromChat.ID
+			}
+			_ = b.DeleteGroupMessage(targetChat, msg.ForwardFromMessageID)
+		}
+	}
+	b.DeleteShieldyMessagesForUser(chatID, tgUser.ID, tgUser.UserName)
+	if sendAlert {
+		b.DeleteRecentMessagesForUser(tgUser.ID, chatID)
+	}
+	_ = b.BanUserAcrossAllGroups(tgUser.ID, chatID)
+	_ = b.db.SetReputation(tgUser.ID, -50, fmt.Sprintf("Autoban: in ban list (%s)", reasonStr), 0)
+
+	if sendAlert {
+		alertUser := dbUser
+		if alertUser == nil {
+			alertUser = &db.User{
+				UserID:     tgUser.ID,
+				Username:   tgUser.UserName,
+				FirstName:  tgUser.FirstName,
+				LastName:   tgUser.LastName,
+				IsBanned:   true,
+				Reputation: -50,
+			}
+		}
+		alertText := fmt.Sprintf("[Autoban]: Joining user/bot @%s matched ban list (%s)", tgUser.UserName, reasonStr)
+		msgID := 0
+		if msg != nil && text != "" {
+			msgID = msg.MessageID
+			alertText = fmt.Sprintf("[Autoban]: Banned user/bot @%s sent message %d: %q (%s)", tgUser.UserName, msg.MessageID, text, reasonStr)
+		}
+		alertMsg := &db.Message{
+			ChatID:    chatID,
+			MessageID: msgID,
+			UserID:    tgUser.ID,
+			Text:      alertText,
+			CreatedAt: time.Now(),
+		}
+		_ = b.SendTriggerBanAlert(chatID, alertUser, alertMsg, fmt.Sprintf("Autoban: in ban list (%s)", reasonStr))
+	}
+	return true
+}
+
+func (b *Bot) banMentionedBot(chatID int64, sender *db.User, botName string, botUID int64, seen map[string]bool) {
+	key := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(botName), "@"))
+	if key == "" || seen[key] {
+		return
+	}
+	seen[key] = true
+
+	if botUID == 0 {
+		if u, err := b.db.GetUserByUsername(botName); err == nil && u != nil && u.UserID != sender.UserID {
+			botUID = u.UserID
+		}
+	}
+	reason := fmt.Sprintf("Mentioned by banned user %d (@%s)", sender.UserID, sender.Username)
+	_ = b.db.AddBannedUsername(botName, botUID, sender.UserID, chatID, reason, true)
+	log.Printf("[Bot BanList] Listed mentioned bot @%s in ban list (invited by user %d in chat %d)", botName, sender.UserID, chatID)
+	_ = b.db.AddKnownBadUser(&db.KnownBadUser{
+		Username:  botName,
+		Pattern:   "@" + botName,
+		BanReason: reason,
+		Source:    "mentioned_bot",
+	})
+	if botUID != 0 {
+		_ = b.db.RecordUserInvite(sender.UserID, botUID, chatID)
+		_ = b.db.SetUserBanned(botUID, true)
+		_ = b.BanUserAcrossAllGroups(botUID, chatID)
+		b.DeleteRecentMessagesForUser(botUID, chatID)
+		b.DeleteShieldyMessagesForUser(chatID, botUID, botName)
+	}
+}
+
+func extractStickerInfo(s *tgbotapi.Sticker) *db.StickerInfo {
+	if s == nil {
+		return nil
+	}
+	return &db.StickerInfo{
+		SetName:      s.SetName,
+		FileID:       s.FileID,
+		FileUniqueID: s.FileUniqueID,
+		Emoji:        s.Emoji,
+		Width:        s.Width,
+		Height:       s.Height,
+		FileSize:     s.FileSize,
+		IsAnimated:   s.IsAnimated,
+	}
 }

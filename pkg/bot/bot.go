@@ -653,7 +653,8 @@ func (b *Bot) FetchUserProfile(userID int64) (*db.UserProfile, error) {
 	}
 
 	// Fallback to existing cached profile in DB for fields not present in Telegram response
-	if existing, err := b.db.GetUserProfile(userID); err == nil && existing != nil {
+	existing, existErr := b.db.GetUserProfile(userID)
+	if existErr == nil && existing != nil {
 		if profile.Bio == "" {
 			profile.Bio = existing.Bio
 		}
@@ -679,7 +680,7 @@ func (b *Bot) FetchUserProfile(userID int64) (*db.UserProfile, error) {
 
 	if errChat != nil && errPhotos != nil {
 		// If we already have a cached profile in DB with bio/photo, return it rather than overwriting with empty
-		if existing, err := b.db.GetUserProfile(userID); err == nil && existing != nil && (existing.Bio != "" || existing.PersonalChatTitle != "") {
+		if existErr == nil && existing != nil && (existing.Bio != "" || existing.PersonalChatTitle != "") {
 			return existing, fmt.Errorf("user profile not found on Telegram: returning cached profile (chat err: %v, photos err: %v)", errChat, errPhotos)
 		}
 		profile.NotFound = true

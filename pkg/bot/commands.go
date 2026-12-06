@@ -207,7 +207,7 @@ func (b *Bot) cmdStats(msg *tgbotapi.Message) {
 	photo.Caption = caption
 	photo.ParseMode = "Markdown"
 	photo.ReplyToMessageID = msg.MessageID
-	if _, err := b.api.Send(photo); err != nil {
+	if _, err := b.Send(photo); err != nil {
 		log.Printf("[Stats] Failed to send stats image: %v", err)
 		b.replyText(msg, caption)
 	}
@@ -269,47 +269,14 @@ func (b *Bot) cmdRemoveGroup(msg *tgbotapi.Message, isAuthorized bool) {
 }
 
 func (b *Bot) cmdSetPrimaryGroup(msg *tgbotapi.Message, args string, isAuthorized bool) {
-	if !isAuthorized {
-		b.replyText(msg, "❌ Permission denied.")
-		return
-	}
-
-	targetChatID := msg.Chat.ID
-	targetTitle := msg.Chat.Title
-	targetType := msg.Chat.Type
-
-	args = strings.TrimSpace(args)
-	if args != "" {
-		if id, err := strconv.ParseInt(args, 10, 64); err == nil && id != 0 {
-			targetChatID = id
-			if g, err := b.db.GetGroup(id); err == nil && g != nil && g.Title != "" {
-				targetTitle = g.Title
-				targetType = g.Type
-			} else {
-				targetTitle = fmt.Sprintf("Chat %d", id)
-			}
-		}
-	}
-
-	if targetChatID == 0 || (!msg.Chat.IsGroup() && !msg.Chat.IsSuperGroup() && args == "") {
-		b.replyText(msg, "Usage: `/setprimarygroup [chat_id]` or run inside the target group.")
-		return
-	}
-
-	if err := b.db.SaveGroup(targetChatID, targetTitle, targetType); err != nil {
-		b.replyText(msg, fmt.Sprintf("❌ Error saving group: %v", err))
-		return
-	}
-	if err := b.db.SetGroupPrimary(targetChatID, true); err != nil {
-		b.replyText(msg, fmt.Sprintf("❌ Error setting primary group: %v", err))
-		return
-	}
-	_ = b.db.SetGroupMonitored(targetChatID, true)
-
-	b.replyText(msg, fmt.Sprintf("⭐ Group `%s` (ID: `%d`) is now set as a **Primary Group** (Monitored: ✅)!", targetTitle, targetChatID))
+	b.cmdSetGroupRole(msg, args, isAuthorized, true)
 }
 
 func (b *Bot) cmdSetSecondaryGroup(msg *tgbotapi.Message, args string, isAuthorized bool) {
+	b.cmdSetGroupRole(msg, args, isAuthorized, false)
+}
+
+func (b *Bot) cmdSetGroupRole(msg *tgbotapi.Message, args string, isAuthorized bool, isPrimary bool) {
 	if !isAuthorized {
 		b.replyText(msg, "❌ Permission denied.")
 		return
@@ -332,8 +299,13 @@ func (b *Bot) cmdSetSecondaryGroup(msg *tgbotapi.Message, args string, isAuthori
 		}
 	}
 
+	cmdName, roleLabel, roleEmoji := "/setsecondarygroup", "Secondary Group", "👥"
+	if isPrimary {
+		cmdName, roleLabel, roleEmoji = "/setprimarygroup", "Primary Group", "⭐"
+	}
+
 	if targetChatID == 0 || (!msg.Chat.IsGroup() && !msg.Chat.IsSuperGroup() && args == "") {
-		b.replyText(msg, "Usage: `/setsecondarygroup [chat_id]` or run inside the target group.")
+		b.replyText(msg, fmt.Sprintf("Usage: `%s [chat_id]` or run inside the target group.", cmdName))
 		return
 	}
 
@@ -341,13 +313,13 @@ func (b *Bot) cmdSetSecondaryGroup(msg *tgbotapi.Message, args string, isAuthori
 		b.replyText(msg, fmt.Sprintf("❌ Error saving group: %v", err))
 		return
 	}
-	if err := b.db.SetGroupPrimary(targetChatID, false); err != nil {
-		b.replyText(msg, fmt.Sprintf("❌ Error setting secondary group: %v", err))
+	if err := b.db.SetGroupPrimary(targetChatID, isPrimary); err != nil {
+		b.replyText(msg, fmt.Sprintf("❌ Error setting %s: %v", strings.ToLower(roleLabel), err))
 		return
 	}
 	_ = b.db.SetGroupMonitored(targetChatID, true)
 
-	b.replyText(msg, fmt.Sprintf("👥 Group `%s` (ID: `%d`) is now set as a **Secondary Group** (Monitored: ✅)!", targetTitle, targetChatID))
+	b.replyText(msg, fmt.Sprintf("%s Group `%s` (ID: `%d`) is now set as a **%s** (Monitored: ✅)!", roleEmoji, targetTitle, targetChatID, roleLabel))
 }
 
 func (b *Bot) cmdListGroups(msg *tgbotapi.Message, isAuthorized bool) {
@@ -420,19 +392,7 @@ func (b *Bot) cmdFlag(msg *tgbotapi.Message, args string) {
 		b.replyText(msg, "❌ Failed to retrieve target user for flagging.")
 		return
 	}
-	var stickerInfo *db.StickerInfo
-	if targetMsg.Sticker != nil {
-		stickerInfo = &db.StickerInfo{
-			SetName:      targetMsg.Sticker.SetName,
-			FileID:       targetMsg.Sticker.FileID,
-			FileUniqueID: targetMsg.Sticker.FileUniqueID,
-			Emoji:        targetMsg.Sticker.Emoji,
-			Width:        targetMsg.Sticker.Width,
-			Height:       targetMsg.Sticker.Height,
-			FileSize:     targetMsg.Sticker.FileSize,
-			IsAnimated:   targetMsg.Sticker.IsAnimated,
-		}
-	}
+	stickerInfo := extractStickerInfo(targetMsg.Sticker)
 	dbMsg := &db.Message{
 		ChatID:    targetMsg.Chat.ID,
 		MessageID: targetMsg.MessageID,
@@ -1678,12 +1638,36 @@ func (b *Bot) replyText(msg *tgbotapi.Message, text string) {
 	if msg == nil || text == "" {
 		return
 	}
+	b.sendChunkedMarkdown(msg.Chat.ID, msg.MessageID, text, true)
+}
+
+func (b *Bot) sendChunkedText(chatID int64, text string) {
+	if chatID == 0 || text == "" {
+		return
+	}
+	b.sendChunkedMarkdown(chatID, 0, text, false)
+}
+
+func (b *Bot) sendChunkedMarkdown(chatID int64, replyToMsgID int, text string, preferDoubleNewline bool) {
 	text = strings.ToValidUTF8(text, "")
 	runes := []rune(text)
 	const maxRunes = 3800
+	sendOne := func(chunk string) {
+		out := tgbotapi.NewMessage(chatID, strings.ToValidUTF8(chunk, ""))
+		out.ReplyToMessageID = replyToMsgID
+		out.ParseMode = tgbotapi.ModeMarkdown
+		if _, err := b.Send(out); err != nil {
+			log.Printf("[Bot] Markdown send failed (%v), retrying as plain text", err)
+			out.ParseMode = ""
+			_, _ = b.Send(out)
+		}
+	}
 	for len(runes) > maxRunes {
 		sub := string(runes[:maxRunes])
-		splitIdx := strings.LastIndex(sub, "\n\n")
+		splitIdx := -1
+		if preferDoubleNewline {
+			splitIdx = strings.LastIndex(sub, "\n\n")
+		}
 		if splitIdx == -1 {
 			splitIdx = strings.LastIndex(sub, "\n")
 		}
@@ -1695,63 +1679,10 @@ func (b *Bot) replyText(msg *tgbotapi.Message, text string) {
 			chunk = sub
 			runes = runes[maxRunes:]
 		}
-
-		reply := tgbotapi.NewMessage(msg.Chat.ID, strings.ToValidUTF8(chunk, ""))
-		reply.ReplyToMessageID = msg.MessageID
-		reply.ParseMode = tgbotapi.ModeMarkdown
-		if _, err := b.Send(reply); err != nil {
-			log.Printf("[Bot] Markdown send failed (%v), retrying as plain text", err)
-			reply.ParseMode = ""
-			_, _ = b.Send(reply)
-		}
+		sendOne(chunk)
 	}
-
 	if len(runes) > 0 {
-		reply := tgbotapi.NewMessage(msg.Chat.ID, strings.ToValidUTF8(string(runes), ""))
-		reply.ReplyToMessageID = msg.MessageID
-		reply.ParseMode = tgbotapi.ModeMarkdown
-		if _, err := b.Send(reply); err != nil {
-			log.Printf("[Bot] Markdown send failed (%v), retrying as plain text", err)
-			reply.ParseMode = ""
-			_, _ = b.Send(reply)
-		}
-	}
-}
-
-func (b *Bot) sendChunkedText(chatID int64, text string) {
-	if chatID == 0 || text == "" {
-		return
-	}
-	text = strings.ToValidUTF8(text, "")
-	runes := []rune(text)
-	const maxRunes = 3800
-	for len(runes) > maxRunes {
-		sub := string(runes[:maxRunes])
-		splitIdx := strings.LastIndex(sub, "\n")
-		var chunk string
-		if splitIdx != -1 {
-			chunk = sub[:splitIdx]
-			runes = runes[len([]rune(chunk))+1:]
-		} else {
-			chunk = sub
-			runes = runes[maxRunes:]
-		}
-
-		msg := tgbotapi.NewMessage(chatID, strings.ToValidUTF8(chunk, ""))
-		msg.ParseMode = tgbotapi.ModeMarkdown
-		if _, err := b.Send(msg); err != nil {
-			msg.ParseMode = ""
-			_, _ = b.Send(msg)
-		}
-	}
-
-	if len(runes) > 0 {
-		msg := tgbotapi.NewMessage(chatID, strings.ToValidUTF8(string(runes), ""))
-		msg.ParseMode = tgbotapi.ModeMarkdown
-		if _, err := b.Send(msg); err != nil {
-			msg.ParseMode = ""
-			_, _ = b.Send(msg)
-		}
+		sendOne(string(runes))
 	}
 }
 
