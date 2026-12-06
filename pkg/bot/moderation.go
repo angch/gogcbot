@@ -714,6 +714,7 @@ func (b *Bot) ExecuteActions(chatID int64, user *db.User, msg *db.Message, actio
 			if err := b.BanUserAcrossAllGroups(user.UserID, chatID); err != nil {
 				log.Printf("[Bot Action Error] Failed to ban user %d across groups: %v", user.UserID, err)
 			}
+			b.PurgeUserCachedPhoto(user.UserID, "banned", act.Reason)
 			if err := b.SendTriggerBanAlert(chatID, user, msg, act.Reason); err != nil {
 				log.Printf("[Bot Action Error] Failed to send trigger ban alert: %v", err)
 			}

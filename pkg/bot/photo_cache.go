@@ -15,9 +15,12 @@ import (
 	"github.com/angch/gogcbot/pkg/detector"
 )
 
+const defaultPhotoCacheTTLDays = 7
+
 // StartPhotoCacheLoop runs a low-priority background worker that periodically
-// downloads newly referenced profile photos, stores deduplicated copies on disk,
-// and records visual/hash metadata in cached_photos for future signals.
+// downloads newly referenced profile photos, computes non-reversible hashes
+// (SHA-256 + 64-bit dHash), stores benign copies on disk with a 7-day TTL,
+// and never persists raw image bytes for banned/zero-tolerance accounts.
 func (b *Bot) StartPhotoCacheLoop(ctx context.Context) {
 	if b.cfg == nil || !b.cfg.PhotoCache.Enabled {
 		return
@@ -49,7 +52,8 @@ func (b *Bot) photoCacheDir() string {
 	return "photo_cache"
 }
 
-// RunPhotoCachePass fetches one batch of uncached referenced profile photos.
+// RunPhotoCachePass fetches one batch of uncached referenced profile photos and
+// purges expired local files while preserving hash/audit metadata.
 func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 	if b.cfg == nil || !b.cfg.PhotoCache.Enabled || b.db == nil {
 		return 0
@@ -63,12 +67,19 @@ func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 		delayMs = 500
 	}
 
-	profiles, err := b.db.GetUncachedPhotoProfiles(batchSize)
+	// Enforce 7-day TTL on benign cached files while keeping hashes for audit.
+	if expiredPaths, err := b.db.PurgeExpiredCachedPhotos(time.Now().Add(-defaultPhotoCacheTTLDays * 24 * time.Hour)); err == nil {
+		for _, p := range expiredPaths {
+			_ = os.Remove(p)
+		}
+	}
+
+	candidates, err := b.db.GetUncachedPhotoProfiles(batchSize)
 	if err != nil {
 		log.Printf("[Photo Cache] Failed to query uncached photos: %v", err)
 		return 0
 	}
-	if len(profiles) == 0 {
+	if len(candidates) == 0 {
 		return 0
 	}
 
@@ -79,14 +90,15 @@ func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 	}
 
 	cachedCount := 0
-	for i := range profiles {
+	for i := range candidates {
 		select {
 		case <-ctx.Done():
 			return cachedCount
 		default:
 		}
 
-		prof := profiles[i]
+		cand := candidates[i]
+		prof := cand.Profile
 		key := db.PhotoUniqueKey(&prof)
 		fileID := prof.PhotoFileID
 		if fileID == "" {
@@ -104,13 +116,17 @@ func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 				FileUniqueID: key,
 				UserID:       prof.UserID,
 				FileID:       fileID,
+				Label:        labelForCandidate(cand.IsBanned),
 				Status:       status,
 				Error:        errStr,
 				FetchedAt:    time.Now(),
 			})
 		} else {
-			if cp, saveErr := saveCachedPhotoBytes(dir, key, prof.UserID, fileID, photoBytes); saveErr != nil {
-				log.Printf("[Photo Cache] Failed to save photo %s: %v", key, saveErr)
+			// Never persist raw bytes for banned profiles: fingerprint in-memory only.
+			writeToDisk := !cand.IsBanned
+			cp, saveErr := processAndSavePhotoBytes(dir, key, prof.UserID, fileID, photoBytes, writeToDisk)
+			if saveErr != nil {
+				log.Printf("[Photo Cache] Failed to process photo %s: %v", key, saveErr)
 			} else if err := b.db.UpsertCachedPhoto(cp); err != nil {
 				log.Printf("[Photo Cache] Failed to record cached_photos for %s: %v", key, err)
 			} else {
@@ -118,7 +134,7 @@ func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 			}
 		}
 
-		if i < len(profiles)-1 {
+		if i < len(candidates)-1 {
 			select {
 			case <-ctx.Done():
 				return cachedCount
@@ -127,12 +143,35 @@ func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 		}
 	}
 	if cachedCount > 0 {
-		log.Printf("[Photo Cache] Cached %d/%d referenced profile photos into %s", cachedCount, len(profiles), dir)
+		log.Printf("[Photo Cache] Processed %d/%d referenced profile photos (dir: %s)", cachedCount, len(candidates), dir)
 	}
 	return cachedCount
 }
 
-func saveCachedPhotoBytes(dir, key string, userID int64, fileID string, data []byte) (*db.CachedPhoto, error) {
+// PurgeUserCachedPhoto deletes any local cached photo file for userID and marks
+// its DB audit record as purged while keeping non-reversible hashes.
+func (b *Bot) PurgeUserCachedPhoto(userID int64, label, reason string) {
+	if b.db == nil || userID == 0 {
+		return
+	}
+	paths, err := b.db.PurgeCachedPhotoByUserID(userID, label, reason)
+	if err != nil {
+		log.Printf("[Photo Cache] Failed to purge cached photo for user %d: %v", userID, err)
+		return
+	}
+	for _, p := range paths {
+		_ = os.Remove(p)
+	}
+}
+
+func labelForCandidate(isBanned bool) string {
+	if isBanned {
+		return "banned"
+	}
+	return "clean"
+}
+
+func processAndSavePhotoBytes(dir, key string, userID int64, fileID string, data []byte, writeToDisk bool) (*db.CachedPhoto, error) {
 	sum := sha256.Sum256(data)
 	shaHex := hex.EncodeToString(sum[:])
 
@@ -141,26 +180,37 @@ func saveCachedPhotoBytes(dir, key string, userID int64, fileID string, data []b
 	if analysis != nil && analysis.Format != "" {
 		ext = analysis.Format
 	}
-	safeKey := sanitizePhotoFilename(key)
-	relPath := filepath.Join(dir, fmt.Sprintf("%s.%s", safeKey, ext))
-	if err := os.WriteFile(relPath, data, 0o644); err != nil {
-		return nil, err
-	}
 
+	now := time.Now()
 	cp := &db.CachedPhoto{
 		FileUniqueID: key,
 		UserID:       userID,
 		FileID:       fileID,
-		LocalPath:    relPath,
 		ByteSize:     len(data),
 		SHA256:       shaHex,
+		Label:        "clean",
 		Status:       "cached",
-		FetchedAt:    time.Now(),
+		FetchedAt:    now,
 	}
+	if writeToDisk {
+		safeKey := sanitizePhotoFilename(key)
+		relPath := filepath.Join(dir, fmt.Sprintf("%s.%s", safeKey, ext))
+		if err := os.WriteFile(relPath, data, 0o644); err != nil {
+			return nil, err
+		}
+		cp.LocalPath = relPath
+	} else {
+		cp.Label = "banned"
+		cp.Status = "purged"
+		cp.AuditReason = "no_store_banned_profile"
+		cp.PurgedAt = &now
+	}
+
 	if analysis != nil {
 		cp.Format = analysis.Format
 		cp.Width = analysis.Width
 		cp.Height = analysis.Height
+		cp.DHash = analysis.DHash
 		cp.EdgeDensity = analysis.EdgeDensity
 		cp.UniformRatio = analysis.UniformRatio
 		cp.IsGraphicOrBanner = analysis.IsGraphicOrBanner

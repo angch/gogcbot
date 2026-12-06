@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/angch/gogcbot/pkg/db"
+	"github.com/angch/gogcbot/pkg/detector"
 )
 
 func makeTinyPNG(t *testing.T) []byte {
@@ -28,7 +29,7 @@ func makeTinyPNG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func TestPhotoCache_DBAndSave(t *testing.T) {
+func TestPhotoCache_DBSaveAndZeroStorePurge(t *testing.T) {
 	b, cleanup := setupTestBot(t)
 	defer cleanup()
 
@@ -59,12 +60,15 @@ func TestPhotoCache_DBAndSave(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	cp, err := saveCachedPhotoBytes(dir, "unique_photo_1", 1001, "file_id_abc", makeTinyPNG(t))
+	cp, err := processAndSavePhotoBytes(dir, "unique_photo_1", 1001, "file_id_abc", makeTinyPNG(t), true)
 	if err != nil {
-		t.Fatalf("saveCachedPhotoBytes: %v", err)
+		t.Fatalf("processAndSavePhotoBytes: %v", err)
 	}
-	if cp.Format != "png" || cp.Width != 32 || cp.Height != 32 || cp.SHA256 == "" {
+	if cp.Format != "png" || cp.Width != 32 || cp.Height != 32 || cp.SHA256 == "" || len(cp.DHash) != 16 {
 		t.Errorf("unexpected cached photo metadata: %+v", cp)
+	}
+	if detector.HammingDistanceHex(cp.DHash, cp.DHash) != 0 {
+		t.Errorf("expected self Hamming distance 0 for dhash %s", cp.DHash)
 	}
 	if _, err := os.Stat(cp.LocalPath); err != nil {
 		t.Errorf("expected cached photo file at %s: %v", cp.LocalPath, err)
@@ -80,5 +84,24 @@ func TestPhotoCache_DBAndSave(t *testing.T) {
 	}
 	if len(after) != 0 {
 		t.Errorf("expected 0 uncached profiles after caching unique key, got %d", len(after))
+	}
+
+	// Purging on ban must delete the local file while keeping non-reversible hashes.
+	b.PurgeUserCachedPhoto(1001, "banned", "test_ban")
+	if _, err := os.Stat(cp.LocalPath); !os.IsNotExist(err) {
+		t.Errorf("expected local file %s to be deleted on purge, err=%v", cp.LocalPath, err)
+	}
+	rows, err := b.db.ListCachedPhotos("purged", "banned", 10)
+	if err != nil || len(rows) != 1 || rows[0].SHA256 != cp.SHA256 || rows[0].DHash != cp.DHash || rows[0].LocalPath != "" {
+		t.Errorf("unexpected purged audit row: %+v (err=%v)", rows, err)
+	}
+
+	// Banned no-store mode must never write a file to disk.
+	noStore, err := processAndSavePhotoBytes(dir, "unique_banned_2", 2001, "file_id_ban", makeTinyPNG(t), false)
+	if err != nil {
+		t.Fatalf("processAndSavePhotoBytes(no-store): %v", err)
+	}
+	if noStore.LocalPath != "" || noStore.Status != "purged" || noStore.Label != "banned" || noStore.DHash == "" {
+		t.Errorf("expected purged no-store record with dhash and empty LocalPath, got %+v", noStore)
 	}
 }

@@ -502,6 +502,11 @@ func (d *DB) AutoMigrate() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_cached_photos_sha256 ON cached_photos(sha256);`,
 		`CREATE INDEX IF NOT EXISTS idx_cached_photos_user_id ON cached_photos(user_id);`,
+		`ALTER TABLE cached_photos ADD COLUMN dhash TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE cached_photos ADD COLUMN label TEXT NOT NULL DEFAULT 'clean';`,
+		`ALTER TABLE cached_photos ADD COLUMN audit_reason TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE cached_photos ADD COLUMN purged_at DATETIME;`,
+		`CREATE INDEX IF NOT EXISTS idx_cached_photos_dhash ON cached_photos(dhash);`,
 	}
 
 	for _, stmt := range migrations {
@@ -4830,24 +4835,34 @@ func sortTriggerStatsDesc(items []TriggerStat) {
 	}
 }
 
-// CachedPhoto stores metadata and visual analysis signals for a downloaded profile photo.
+// CachedPhoto stores metadata and non-reversible fingerprints for a profile photo.
 type CachedPhoto struct {
-	FileUniqueID      string    `json:"file_unique_id"`
-	UserID            int64     `json:"user_id"`
-	FileID            string    `json:"file_id"`
-	LocalPath         string    `json:"local_path"`
-	Format            string    `json:"format"`
-	ByteSize          int       `json:"byte_size"`
-	SHA256            string    `json:"sha256"`
-	Width             int       `json:"width"`
-	Height            int       `json:"height"`
-	EdgeDensity       float64   `json:"edge_density"`
-	UniformRatio      float64   `json:"uniform_ratio"`
-	IsGraphicOrBanner bool      `json:"is_graphic_or_banner"`
-	RiskScore         int       `json:"risk_score"`
-	Status            string    `json:"status"` // "cached", "unavailable", "error"
-	Error             string    `json:"error,omitempty"`
-	FetchedAt         time.Time `json:"fetched_at"`
+	FileUniqueID      string     `json:"file_unique_id"`
+	UserID            int64      `json:"user_id"`
+	FileID            string     `json:"file_id"`
+	LocalPath         string     `json:"local_path"`
+	Format            string     `json:"format"`
+	ByteSize          int        `json:"byte_size"`
+	SHA256            string     `json:"sha256"`
+	DHash             string     `json:"dhash"`
+	Width             int        `json:"width"`
+	Height            int        `json:"height"`
+	EdgeDensity       float64    `json:"edge_density"`
+	UniformRatio      float64    `json:"uniform_ratio"`
+	IsGraphicOrBanner bool       `json:"is_graphic_or_banner"`
+	RiskScore         int        `json:"risk_score"`
+	Label             string     `json:"label"`        // "clean", "banned", "zero_tolerance"
+	Status            string     `json:"status"`       // "cached", "purged", "unavailable", "error"
+	AuditReason       string     `json:"audit_reason"` // e.g. "no_store_banned_profile", "ttl_expired"
+	Error             string     `json:"error,omitempty"`
+	FetchedAt         time.Time  `json:"fetched_at"`
+	PurgedAt          *time.Time `json:"purged_at,omitempty"`
+}
+
+// UncachedPhotoCandidate pairs a UserProfile with whether the user is already banned.
+type UncachedPhotoCandidate struct {
+	Profile  UserProfile
+	IsBanned bool
 }
 
 // PhotoUniqueKey returns the deduplication key for a user's profile photo.
@@ -4866,14 +4881,16 @@ func PhotoUniqueKey(p *UserProfile) string {
 
 // GetUncachedPhotoProfiles returns newest user_profiles that have a photo reference
 // not yet recorded in cached_photos.
-func (d *DB) GetUncachedPhotoProfiles(limit int) ([]UserProfile, error) {
+func (d *DB) GetUncachedPhotoProfiles(limit int) ([]UncachedPhotoCandidate, error) {
 	if limit <= 0 {
 		limit = 10
 	}
 	rows, err := d.Query(`
 		SELECT p.user_id, p.username, p.first_name, p.last_name, p.photo_file_id, p.photo_file_unique_id,
-		       p.photo_small_file_id, p.photo_small_file_unique_id, p.photo_count, p.has_photo, p.updated_at
+		       p.photo_small_file_id, p.photo_small_file_unique_id, p.photo_count, p.has_photo, p.updated_at,
+		       COALESCE(u.is_banned, 0)
 		FROM user_profiles p
+		LEFT JOIN users u ON p.user_id = u.user_id
 		WHERE p.has_photo = 1
 		  AND p.not_found = 0
 		  AND (p.photo_file_id != '' OR p.photo_small_file_id != '')
@@ -4895,20 +4912,20 @@ func (d *DB) GetUncachedPhotoProfiles(limit int) ([]UserProfile, error) {
 	}
 	defer rows.Close()
 
-	var res []UserProfile
+	var res []UncachedPhotoCandidate
 	for rows.Next() {
-		var p UserProfile
+		var c UncachedPhotoCandidate
 		var rawUpdated any
 		if err := rows.Scan(
-			&p.UserID, &p.Username, &p.FirstName, &p.LastName,
-			&p.PhotoFileID, &p.PhotoFileUniqueID,
-			&p.PhotoSmallFileID, &p.PhotoSmallFileUniqueID,
-			&p.PhotoCount, &p.HasPhoto, &rawUpdated,
+			&c.Profile.UserID, &c.Profile.Username, &c.Profile.FirstName, &c.Profile.LastName,
+			&c.Profile.PhotoFileID, &c.Profile.PhotoFileUniqueID,
+			&c.Profile.PhotoSmallFileID, &c.Profile.PhotoSmallFileUniqueID,
+			&c.Profile.PhotoCount, &c.Profile.HasPhoto, &rawUpdated, &c.IsBanned,
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan uncached photo profile: %w", err)
 		}
-		p.UpdatedAt = parseTime(rawUpdated)
-		res = append(res, p)
+		c.Profile.UpdatedAt = parseTime(rawUpdated)
+		res = append(res, c)
 	}
 	return res, rows.Err()
 }
@@ -4924,12 +4941,15 @@ func (d *DB) UpsertCachedPhoto(cp *CachedPhoto) error {
 	if cp.Status == "" {
 		cp.Status = "cached"
 	}
+	if cp.Label == "" {
+		cp.Label = "clean"
+	}
 	_, err := d.Exec(`
 		INSERT INTO cached_photos (
-			file_unique_id, user_id, file_id, local_path, format, byte_size, sha256,
+			file_unique_id, user_id, file_id, local_path, format, byte_size, sha256, dhash,
 			width, height, edge_density, uniform_ratio, is_graphic_or_banner, risk_score,
-			status, error, fetched_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			label, status, audit_reason, error, fetched_at, purged_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(file_unique_id) DO UPDATE SET
 			user_id = excluded.user_id,
 			file_id = excluded.file_id,
@@ -4937,17 +4957,128 @@ func (d *DB) UpsertCachedPhoto(cp *CachedPhoto) error {
 			format = excluded.format,
 			byte_size = excluded.byte_size,
 			sha256 = excluded.sha256,
+			dhash = excluded.dhash,
 			width = excluded.width,
 			height = excluded.height,
 			edge_density = excluded.edge_density,
 			uniform_ratio = excluded.uniform_ratio,
 			is_graphic_or_banner = excluded.is_graphic_or_banner,
 			risk_score = excluded.risk_score,
+			label = excluded.label,
 			status = excluded.status,
+			audit_reason = excluded.audit_reason,
 			error = excluded.error,
-			fetched_at = excluded.fetched_at
-	`, cp.FileUniqueID, cp.UserID, cp.FileID, cp.LocalPath, cp.Format, cp.ByteSize, cp.SHA256,
+			fetched_at = excluded.fetched_at,
+			purged_at = excluded.purged_at
+	`, cp.FileUniqueID, cp.UserID, cp.FileID, cp.LocalPath, cp.Format, cp.ByteSize, cp.SHA256, cp.DHash,
 		cp.Width, cp.Height, cp.EdgeDensity, cp.UniformRatio, cp.IsGraphicOrBanner, cp.RiskScore,
-		cp.Status, cp.Error, cp.FetchedAt)
+		cp.Label, cp.Status, cp.AuditReason, cp.Error, cp.FetchedAt, cp.PurgedAt)
 	return err
+}
+
+// PurgeCachedPhotoByUserID marks any cached_photos rows for userID as purged while
+// retaining non-reversible hashes and audit metadata, returning local_path values to unlink.
+func (d *DB) PurgeCachedPhotoByUserID(userID int64, label, auditReason string) ([]string, error) {
+	rows, err := d.Query(`SELECT local_path FROM cached_photos WHERE user_id = ? AND local_path != ''`, userID)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for rows.Next() {
+		var lp string
+		if err := rows.Scan(&lp); err == nil && lp != "" {
+			paths = append(paths, lp)
+		}
+	}
+	rows.Close()
+
+	if label == "" {
+		label = "banned"
+	}
+	now := time.Now()
+	_, err = d.Exec(`
+		UPDATE cached_photos
+		SET local_path = '', status = 'purged', label = ?, audit_reason = ?, purged_at = ?
+		WHERE user_id = ?
+	`, label, auditReason, now, userID)
+	return paths, err
+}
+
+// PurgeExpiredCachedPhotos marks cached_photos older than cutoff as purged,
+// returning local_path values to remove from disk while keeping hashes for audit.
+func (d *DB) PurgeExpiredCachedPhotos(cutoff time.Time) ([]string, error) {
+	rows, err := d.Query(`SELECT local_path FROM cached_photos WHERE status = 'cached' AND fetched_at < ? AND local_path != ''`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for rows.Next() {
+		var lp string
+		if err := rows.Scan(&lp); err == nil && lp != "" {
+			paths = append(paths, lp)
+		}
+	}
+	rows.Close()
+
+	now := time.Now()
+	_, err = d.Exec(`
+		UPDATE cached_photos
+		SET local_path = '', status = 'purged', audit_reason = 'ttl_expired', purged_at = ?
+		WHERE status = 'cached' AND fetched_at < ?
+	`, now, cutoff)
+	return paths, err
+}
+
+// ListCachedPhotos returns cached_photos audit records filtered by optional status and label.
+func (d *DB) ListCachedPhotos(statusFilter, labelFilter string, limit int) ([]CachedPhoto, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	query := `
+		SELECT file_unique_id, user_id, file_id, local_path, format, byte_size, sha256, dhash,
+		       width, height, edge_density, uniform_ratio, is_graphic_or_banner, risk_score,
+		       label, status, audit_reason, error, fetched_at, purged_at
+		FROM cached_photos
+		WHERE 1=1
+	`
+	var args []any
+	if statusFilter != "" {
+		query += ` AND status = ?`
+		args = append(args, statusFilter)
+	}
+	if labelFilter != "" {
+		query += ` AND label = ?`
+		args = append(args, labelFilter)
+	}
+	query += ` ORDER BY fetched_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := d.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var res []CachedPhoto
+	for rows.Next() {
+		var cp CachedPhoto
+		var rawFetched, rawPurged any
+		if err := rows.Scan(
+			&cp.FileUniqueID, &cp.UserID, &cp.FileID, &cp.LocalPath, &cp.Format, &cp.ByteSize,
+			&cp.SHA256, &cp.DHash, &cp.Width, &cp.Height, &cp.EdgeDensity, &cp.UniformRatio,
+			&cp.IsGraphicOrBanner, &cp.RiskScore, &cp.Label, &cp.Status, &cp.AuditReason,
+			&cp.Error, &rawFetched, &rawPurged,
+		); err != nil {
+			return nil, err
+		}
+		cp.FetchedAt = parseTime(rawFetched)
+		if rawPurged != nil {
+			pt := parseTime(rawPurged)
+			if !pt.IsZero() {
+				cp.PurgedAt = &pt
+			}
+		}
+		res = append(res, cp)
+	}
+	return res, rows.Err()
 }

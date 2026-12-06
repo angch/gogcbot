@@ -2,11 +2,14 @@ package detector
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"math/bits"
+	"strconv"
 )
 
 // PhotoAnalysis holds visual heuristics extracted from a user's downloaded profile photo.
@@ -16,6 +19,7 @@ type PhotoAnalysis struct {
 	Width             int      `json:"width"`
 	Height            int      `json:"height"`
 	ByteSize          int      `json:"byte_size"`
+	DHash             string   `json:"dhash,omitempty"`
 	EdgeDensity       float64  `json:"edge_density"`
 	UniformRatio      float64  `json:"uniform_ratio"`
 	IsGraphicOrBanner bool     `json:"is_graphic_or_banner"`
@@ -128,5 +132,52 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 		res.Signals = append(res.Signals, "low_res_avatar")
 	}
 
+	res.DHash = computeDHash(img)
+
 	return res
+}
+
+// computeDHash computes a non-reversible 64-bit difference hash (9x8 luminance grid)
+// formatted as 16 lowercase hex characters.
+func computeDHash(img image.Image) string {
+	b := img.Bounds()
+	w := b.Dx()
+	h := b.Dy()
+	if w <= 0 || h <= 0 {
+		return ""
+	}
+	var grid [8][9]float64
+	for y := 0; y < 8; y++ {
+		sy := b.Min.Y + (y*h)/8
+		for x := 0; x < 9; x++ {
+			sx := b.Min.X + (x*w)/9
+			r, g, bl, _ := img.At(sx, sy).RGBA()
+			grid[y][x] = 0.299*float64(r>>8) + 0.587*float64(g>>8) + 0.114*float64(bl>>8)
+		}
+	}
+	var hash uint64
+	bit := 0
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			if grid[y][x] > grid[y][x+1] {
+				hash |= 1 << uint(bit)
+			}
+			bit++
+		}
+	}
+	return fmt.Sprintf("%016x", hash)
+}
+
+// HammingDistanceHex returns the bit Hamming distance between two 16-char hex dHashes,
+// or -1 if either hash is invalid.
+func HammingDistanceHex(a, b string) int {
+	if len(a) != 16 || len(b) != 16 {
+		return -1
+	}
+	ua, errA := strconv.ParseUint(a, 16, 64)
+	ub, errB := strconv.ParseUint(b, 16, 64)
+	if errA != nil || errB != nil {
+		return -1
+	}
+	return bits.OnesCount64(ua ^ ub)
 }
