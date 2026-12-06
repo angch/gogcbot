@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -510,12 +511,19 @@ func (d *DB) AutoMigrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_cached_photos_dhash ON cached_photos(dhash);`,
 	}
 
+	var userVersion int
+	_ = d.QueryRow(`PRAGMA user_version`).Scan(&userVersion)
+	if userVersion >= 1 {
+		return nil
+	}
+
 	for _, stmt := range migrations {
 		_, _ = d.Exec(stmt)
 	}
 
 	_ = d.EnsureKnownDataSeeded()
 	_ = d.backfillBannedBotMentions()
+	_, _ = d.Exec(`PRAGMA user_version = 1`)
 	return nil
 }
 
@@ -2189,7 +2197,7 @@ func (d *DB) GetPendingJoinMessageCleanups(now time.Time, minAge, maxAge time.Du
 		LEFT JOIN users u ON uj.user_id = u.user_id
 		WHERE uj.join_message_id > 0 AND uj.join_msg_cleaned = 0
 		ORDER BY uj.joined_at ASC
-		LIMIT 500
+		LIMIT 2000
 	`)
 	if err != nil {
 		return nil, err
@@ -2966,7 +2974,7 @@ func (d *DB) GetSleeperRescanCandidates(maxRep int, now time.Time, fastInterval,
 		LEFT JOIN user_profiles p ON u.user_id = p.user_id
 		WHERE u.is_banned = 0 AND u.is_admin = 0 AND u.reputation <= ?
 		ORDER BY u.created_at DESC
-		LIMIT 500
+		LIMIT 2000
 	`
 	rows, err := d.Query(query, maxRep)
 	if err != nil {
@@ -3933,6 +3941,21 @@ type SpamBioOptions = UnknownUserOptions
 
 // GetUnbannedUnknownUsers retrieves unbanned new users (with few or no messages, with or without bios) matching filters.
 func (d *DB) GetUnbannedUnknownUsers(opts UnknownUserOptions) ([]UnknownUserItem, error) {
+	maxRep := opts.MaxReputation
+	if maxRep == 0 {
+		maxRep = DefaultUnknownUserMaxReputation
+	}
+
+	var allKws []string
+	kw := strings.TrimSpace(opts.Keyword)
+	if kw == "" {
+		dbSnippets, _ := d.GetSpamSnippetStrings()
+		allKws = make([]string, 0, len(SpamBioKeywords)+len(dbSnippets)+len(opts.ConfiguredKeywords))
+		allKws = append(allKws, SpamBioKeywords...)
+		allKws = append(allKws, dbSnippets...)
+		allKws = append(allKws, opts.ConfiguredKeywords...)
+	}
+
 	query := `
 		SELECT u.user_id, u.username, u.first_name, u.last_name, u.language_code, u.is_premium,
 		       u.reputation, u.warn_count, u.is_admin, u.created_at,
@@ -3943,11 +3966,15 @@ func (d *DB) GetUnbannedUnknownUsers(opts UnknownUserOptions) ([]UnknownUserItem
 		       (SELECT COUNT(*) FROM messages m WHERE m.user_id = u.user_id) AS msg_count
 		FROM users u
 		LEFT JOIN user_profiles p ON u.user_id = p.user_id
-		WHERE u.is_banned = 0
-		ORDER BY u.created_at DESC
-	`
+		WHERE u.is_banned = 0 AND u.is_admin = 0`
+	var args []any
+	if maxRep > 0 {
+		query += ` AND u.reputation <= ?`
+		args = append(args, maxRep)
+	}
+	query += ` ORDER BY u.created_at DESC`
 
-	rows, err := d.Query(query)
+	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query unknown users: %w", err)
 	}
@@ -3970,19 +3997,6 @@ func (d *DB) GetUnbannedUnknownUsers(opts UnknownUserOptions) ([]UnknownUserItem
 			return nil, fmt.Errorf("failed to scan unknown user item: %w", err)
 		}
 
-		if isAdmin {
-			continue
-		}
-
-		// Filter by reputation (exclude users with high reputation > 20 by default)
-		maxRep := opts.MaxReputation
-		if maxRep == 0 {
-			maxRep = DefaultUnknownUserMaxReputation
-		}
-		if maxRep > 0 && item.Reputation > maxRep {
-			continue
-		}
-
 		// Filter by max posts if specified (> 0)
 		if opts.MaxPosts > 0 && item.MessageCount > opts.MaxPosts {
 			continue
@@ -4003,7 +4017,6 @@ func (d *DB) GetUnbannedUnknownUsers(opts UnknownUserOptions) ([]UnknownUserItem
 			BusinessIntro:        item.BusinessIntro,
 		}
 
-		kw := strings.TrimSpace(opts.Keyword)
 		if kw != "" {
 			kwLower := strings.ToLower(kw)
 			var targetTexts []string
@@ -4033,11 +4046,6 @@ func (d *DB) GetUnbannedUnknownUsers(opts UnknownUserOptions) ([]UnknownUserItem
 			}
 			item.MatchedKeywords = []string{kw}
 		} else {
-			// Check against spam keywords
-			dbSnippets, _ := d.GetSpamSnippetStrings()
-			allKws := append([]string{}, SpamBioKeywords...)
-			allKws = append(allKws, dbSnippets...)
-			allKws = append(allKws, opts.ConfiguredKeywords...)
 			_, matched := MatchSpamBioProfile(prof, allKws...)
 			item.MatchedKeywords = matched
 		}
@@ -4049,7 +4057,7 @@ func (d *DB) GetUnbannedUnknownUsers(opts UnknownUserOptions) ([]UnknownUserItem
 		}
 	}
 
-	return results, nil
+	return results, rows.Err()
 }
 
 // GetUnbannedSpamBioUsers is an alias for GetUnbannedUnknownUsers for backwards compatibility.
@@ -4217,17 +4225,30 @@ func (d *DB) GetSpamSnippetStrings() ([]string, error) {
 	return res, nil
 }
 
-// SyncSpamSnippets syncs and populates a slice of snippet strings into the spam_snippets table.
+// SyncSpamSnippets syncs and populates a slice of snippet strings into the spam_snippets table in a single transaction.
 func (d *DB) SyncSpamSnippets(snippets []string) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`INSERT INTO spam_snippets (snippet, category, created_at) VALUES (?, 'spam', ?) ON CONFLICT(snippet) DO NOTHING`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	now := time.Now()
 	for _, snip := range snippets {
 		snip = strings.TrimSpace(snip)
 		if snip != "" {
-			if err := d.AddSpamSnippet(snip, "spam"); err != nil {
+			if _, err := stmt.Exec(snip, now); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // EnsureKnownDataSeeded automatically populates known_good_data and known_bad_data if they are empty and data is available.
@@ -4753,37 +4774,37 @@ func (d *DB) GetModerationStats7Days(now time.Time) (*ModerationStats7D, error) 
 		return rows.Err()
 	}
 
-	if err := fillDaily(`SELECT substr(joined_at, 1, 10) AS day, count(*) FROM user_joins WHERE substr(joined_at, 1, 10) >= ? GROUP BY day`, func(idx, cnt int) {
+	if err := fillDaily(`SELECT substr(joined_at, 1, 10) AS day, count(*) FROM user_joins WHERE joined_at >= ? GROUP BY day`, func(idx, cnt int) {
 		stats.Days[idx].Joins = cnt
 		stats.TotalJoins += cnt
 	}); err != nil {
 		return nil, err
 	}
 
-	if err := fillDaily(`SELECT substr(created_at, 1, 10) AS day, count(*) FROM messages WHERE substr(created_at, 1, 10) >= ? GROUP BY day`, func(idx, cnt int) {
+	if err := fillDaily(`SELECT substr(created_at, 1, 10) AS day, count(*) FROM messages WHERE created_at >= ? GROUP BY day`, func(idx, cnt int) {
 		stats.Days[idx].Messages = cnt
 		stats.TotalMessages += cnt
 	}); err != nil {
 		return nil, err
 	}
 
-	if err := fillDaily(`SELECT substr(flagged_at, 1, 10) AS day, count(*) FROM flagged_posts WHERE substr(flagged_at, 1, 10) >= ? GROUP BY day`, func(idx, cnt int) {
+	if err := fillDaily(`SELECT substr(flagged_at, 1, 10) AS day, count(*) FROM flagged_posts WHERE flagged_at >= ? GROUP BY day`, func(idx, cnt int) {
 		stats.Days[idx].Flags = cnt
 		stats.TotalFlags += cnt
 	}); err != nil {
 		return nil, err
 	}
 
-	if err := fillDaily(`SELECT substr(flagged_at, 1, 10) AS day, count(*) FROM flagged_posts WHERE status = 'banned' AND substr(flagged_at, 1, 10) >= ? GROUP BY day`, func(idx, cnt int) {
+	if err := fillDaily(`SELECT substr(flagged_at, 1, 10) AS day, count(*) FROM flagged_posts WHERE status = 'banned' AND flagged_at >= ? GROUP BY day`, func(idx, cnt int) {
 		stats.Days[idx].Bans = cnt
 		stats.TotalBans += cnt
 	}); err != nil {
 		return nil, err
 	}
 
-	_ = d.QueryRow(`SELECT count(*) FROM flagged_posts WHERE status = 'pending' AND substr(flagged_at, 1, 10) >= ?`, startStr).Scan(&stats.PendingFlags)
+	_ = d.QueryRow(`SELECT count(*) FROM flagged_posts WHERE status = 'pending' AND flagged_at >= ?`, startStr).Scan(&stats.PendingFlags)
 
-	rows, err := d.Query(`SELECT reason FROM flagged_posts WHERE substr(flagged_at, 1, 10) >= ?`, startStr)
+	rows, err := d.Query(`SELECT reason FROM flagged_posts WHERE flagged_at >= ?`, startStr)
 	if err == nil {
 		defer rows.Close()
 		counts := make(map[string]int)
@@ -4796,7 +4817,12 @@ func (d *DB) GetModerationStats7Days(now time.Time) (*ModerationStats7D, error) 
 		for k, v := range counts {
 			stats.TopTriggers = append(stats.TopTriggers, TriggerStat{Name: k, Count: v})
 		}
-		sortTriggerStatsDesc(stats.TopTriggers)
+		slices.SortFunc(stats.TopTriggers, func(a, b TriggerStat) int {
+			if a.Count != b.Count {
+				return b.Count - a.Count
+			}
+			return strings.Compare(a.Name, b.Name)
+		})
 		if len(stats.TopTriggers) > 4 {
 			stats.TopTriggers = stats.TopTriggers[:4]
 		}
@@ -4825,14 +4851,6 @@ func normalizeStatTriggerLabel(reason string) string {
 		return "manual_ban"
 	default:
 		return "other"
-	}
-}
-
-func sortTriggerStatsDesc(items []TriggerStat) {
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0 && (items[j].Count > items[j-1].Count || (items[j].Count == items[j-1].Count && items[j].Name < items[j-1].Name)); j-- {
-			items[j], items[j-1] = items[j-1], items[j]
-		}
 	}
 }
 
@@ -5093,16 +5111,23 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 	if maxHamming < 0 {
 		maxHamming = 6
 	}
-	rows, err := d.Query(`
-		SELECT file_unique_id, user_id, sha256, dhash, label, status, audit_reason
-		FROM cached_photos
-		WHERE label IN ('banned', 'zero_tolerance')
-		  AND (sha256 != '' OR dhash != '')
-	`)
-	if err != nil {
-		return nil, -1, err
+
+	// Fast indexed lookup for exact SHA-256 match before scanning dHashes.
+	if sha256Hex != "" {
+		var exact CachedPhoto
+		err := d.QueryRow(`
+			SELECT file_unique_id, user_id, sha256, dhash, label, status, audit_reason
+			FROM cached_photos
+			WHERE sha256 = ? AND label IN ('banned', 'zero_tolerance')
+			LIMIT 1
+		`, sha256Hex).Scan(&exact.FileUniqueID, &exact.UserID, &exact.SHA256, &exact.DHash, &exact.Label, &exact.Status, &exact.AuditReason)
+		if err == nil {
+			return &exact, 0, nil
+		}
+		if err != sql.ErrNoRows {
+			return nil, -1, err
+		}
 	}
-	defer rows.Close()
 
 	var targetDHash uint64
 	hasTargetDHash := false
@@ -5116,6 +5141,20 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 			}
 		}
 	}
+	if !hasTargetDHash {
+		return nil, -1, nil
+	}
+
+	rows, err := d.Query(`
+		SELECT file_unique_id, user_id, sha256, dhash, label, status, audit_reason
+		FROM cached_photos
+		WHERE label IN ('banned', 'zero_tolerance')
+		  AND dhash != ''
+	`)
+	if err != nil {
+		return nil, -1, err
+	}
+	defer rows.Close()
 
 	var best *CachedPhoto
 	bestDist := maxHamming + 1
