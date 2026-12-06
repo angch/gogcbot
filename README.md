@@ -199,6 +199,16 @@ It manages Telegram groups by tracking user reputation scores, keeping a 7-day c
     - **Automatic Chat Decluttering**: Records the Telegram join service message ID (`join_message_id`) in `user_joins` and runs a background cleanup loop every 15 minutes.
     - **Selective Removal**: After **6 hours**, deletes join messages for new users who have **not posted** in the chat (or were flagged/banned), while **preserving** join messages for new users who interacted and were not flagged.
 
+26. **DB-Trained Statistical Profile Classifier (`statistical_profile`)**:
+    - **Balanced-Prior Naive Bayes**: Trains on `known_good_data` and `known_bad_data` profiles over normalized character n-grams, ASCII word tokens, and structural profile signals (`min_df: 2`) to catch rotated or previously unseen spam wordings.
+    - **Thresholded Enforcement**: Automatically bans at `P(bad) >= 0.98` (`ban_threshold`) and flags for review at `P(bad) >= 0.90` (`flag_threshold`) for new high-ID, low-reputation accounts.
+
+27. **Background Photo Cache, Perceptual Hashing & Bad-Photo Matching (`photo_cache`)**:
+    - **Background Fingerprinting**: Periodically downloads newly referenced profile photos, computes non-reversible **SHA-256** and **64-bit dHash** fingerprints, and caches benign copies in `photo_cache/` with a **7-day TTL**.
+    - **Zero-Store Ban Purge**: Never persists raw image bytes for banned or bad-hash-matched accounts (fingerprinted in memory only), and automatically purges local cached files on ban while retaining hashes in `cached_photos` for auditing.
+    - **In-Memory Bad-Photo Matching**: `profile_risk` checks incoming profile photos against known-bad SHA-256 and 64-bit dHash records (max Hamming distance `6`, excluding low-entropy flat/blank dHashes from fuzzy matching), adding `+50` risk score on match.
+    - **Offline Photo Audit**: Inspect fingerprints, search by dHash Hamming distance, and run manual purges via `./gogcbot photo-audit`.
+
 ---
 
 ## 🚀 Installation & Usage
@@ -249,6 +259,7 @@ CGO_ENABLED=0 go build -o gogcbot main.go
 # 8. Manually rescan low-reputation users (>24h since last scan) - dry-run preview unlocks 1-hour live execution gate
 ./gogcbot rescan-users --config config.yaml
 ./gogcbot rescan-users --config config.yaml --max-rep 20 --hours 24
+./gogcbot rescan-users --config config.yaml --cached --limit 100
 ./gogcbot rescan-users --config config.yaml --force
 # Execute bans live (requires prior dry-run preview):
 ./gogcbot rescan-users --config config.yaml --live
@@ -406,8 +417,14 @@ detector:
     enabled: true                      # Auto kick/ban low-reputation users sending custom stickers (e.g. spammed thumbs up / crypto stickers)
     max_reputation: 5                  # Maximum reputation score to apply detection
     max_user_posts: 5                  # Post count window for new user evaluation
-    rep_penalty: 20                    # Reputation penalty applied upon detection
+    rep_penalty: 50                    # Reputation penalty applied upon detection
     allow_official_animated_emoji: false # Allow official Telegram animated emoji pack stickers
+  new_user_mention:
+    enabled: true                      # Autoban new low-rep users mentioning non-members & pre-ban mentioned bots
+    min_high_user_id: 0
+    max_reputation: 5
+    max_user_posts: 5
+    rep_penalty: 50
   profile_risk:
     enabled: true                      # Secondary profile + photo risk scoring when primary checks pass
     max_reputation: 5
@@ -435,6 +452,11 @@ shieldy:
 
 sleeper_rescan:
   enabled: true                       # Periodic rescan of new low-rep users for delayed bio edits
+  max_reputation: 5
+  fast_interval_minutes: 5            # Every 5 minutes for the first hour
+  fast_window_hours: 1
+  slow_interval_minutes: 60           # Every hour for 24 hours
+  slow_window_hours: 24
 
 photo_cache:
   enabled: true                       # Background worker to cache referenced profile photos on disk
@@ -442,11 +464,6 @@ photo_cache:
   interval_minutes: 5                 # Worker polling interval
   batch_size: 10                      # Max uncached photos downloaded per pass
   delay_ms: 500                       # Delay between Telegram file downloads
-  max_reputation: 5
-  fast_interval_minutes: 5            # Every 5 minutes for the first hour
-  fast_window_hours: 1
-  slow_interval_minutes: 60           # Every hour for 24 hours
-  slow_window_hours: 24
 ```
 
 ---
