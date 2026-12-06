@@ -122,15 +122,23 @@ func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 				FetchedAt:    time.Now(),
 			})
 		} else {
-			// Never persist raw bytes for banned profiles: fingerprint in-memory only.
-			writeToDisk := !cand.IsBanned
-			cp, saveErr := processAndSavePhotoBytes(dir, key, prof.UserID, fileID, photoBytes, writeToDisk)
+			analysis := detector.AnalyzeProfilePhoto(photoBytes)
+			matchedBad := b.applyBadPhotoHashMatch(photoBytes, analysis)
+			// Never persist raw bytes for banned or bad-hash-matched profiles: fingerprint in-memory only.
+			writeToDisk := !cand.IsBanned && !matchedBad
+			cp, saveErr := processAndSavePhotoBytesWithAnalysis(dir, key, prof.UserID, fileID, photoBytes, analysis, writeToDisk)
 			if saveErr != nil {
 				log.Printf("[Photo Cache] Failed to process photo %s: %v", key, saveErr)
-			} else if err := b.db.UpsertCachedPhoto(cp); err != nil {
-				log.Printf("[Photo Cache] Failed to record cached_photos for %s: %v", key, err)
 			} else {
-				cachedCount++
+				if matchedBad && cp != nil {
+					cp.Label = analysis.MatchLabel
+					cp.AuditReason = fmt.Sprintf("matched_bad_photo_hash:dist=%d", analysis.MatchDistance)
+				}
+				if err := b.db.UpsertCachedPhoto(cp); err != nil {
+					log.Printf("[Photo Cache] Failed to record cached_photos for %s: %v", key, err)
+				} else {
+					cachedCount++
+				}
 			}
 		}
 
@@ -171,11 +179,30 @@ func labelForCandidate(isBanned bool) string {
 	return "clean"
 }
 
+func (b *Bot) applyBadPhotoHashMatch(data []byte, analysis *detector.PhotoAnalysis) bool {
+	if b.db == nil || len(data) == 0 || analysis == nil {
+		return false
+	}
+	sum := sha256.Sum256(data)
+	shaHex := hex.EncodeToString(sum[:])
+	matched, dist, err := b.db.MatchBadPhotoHash(shaHex, analysis.DHash, 6)
+	if err != nil || matched == nil {
+		return false
+	}
+	analysis.MatchedBadHash = true
+	analysis.MatchDistance = dist
+	analysis.MatchLabel = matched.Label
+	return true
+}
+
 func processAndSavePhotoBytes(dir, key string, userID int64, fileID string, data []byte, writeToDisk bool) (*db.CachedPhoto, error) {
+	return processAndSavePhotoBytesWithAnalysis(dir, key, userID, fileID, data, detector.AnalyzeProfilePhoto(data), writeToDisk)
+}
+
+func processAndSavePhotoBytesWithAnalysis(dir, key string, userID int64, fileID string, data []byte, analysis *detector.PhotoAnalysis, writeToDisk bool) (*db.CachedPhoto, error) {
 	sum := sha256.Sum256(data)
 	shaHex := hex.EncodeToString(sum[:])
 
-	analysis := detector.AnalyzeProfilePhoto(data)
 	ext := "bin"
 	if analysis != nil && analysis.Format != "" {
 		ext = analysis.Format

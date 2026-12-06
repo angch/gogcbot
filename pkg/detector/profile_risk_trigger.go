@@ -80,6 +80,10 @@ func (t *ProfileRiskTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, erro
 
 	// 6. Profile photo analysis signal
 	if ctx.PhotoAnalysis != nil && ctx.PhotoAnalysis.Analyzed {
+		if ctx.PhotoAnalysis.MatchedBadHash {
+			score += 50
+			signals = append(signals, fmt.Sprintf("photo:bad_hash(%s,dist=%d)(+50)", ctx.PhotoAnalysis.MatchLabel, ctx.PhotoAnalysis.MatchDistance))
+		}
 		score += ctx.PhotoAnalysis.RiskScore
 		sigSummary := strings.Join(ctx.PhotoAnalysis.Signals, ",")
 		if sigSummary == "" {

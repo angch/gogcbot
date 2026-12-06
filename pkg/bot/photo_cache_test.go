@@ -104,4 +104,16 @@ func TestPhotoCache_DBSaveAndZeroStorePurge(t *testing.T) {
 	if noStore.LocalPath != "" || noStore.Status != "purged" || noStore.Label != "banned" || noStore.DHash == "" {
 		t.Errorf("expected purged no-store record with dhash and empty LocalPath, got %+v", noStore)
 	}
+
+	// Matching incoming photo bytes against known-bad hashes in cached_photos
+	if err := b.db.UpsertCachedPhoto(noStore); err != nil {
+		t.Fatalf("UpsertCachedPhoto(noStore): %v", err)
+	}
+	incoming := detector.AnalyzeProfilePhoto(makeTinyPNG(t))
+	if !b.applyBadPhotoHashMatch(makeTinyPNG(t), incoming) {
+		t.Fatalf("expected applyBadPhotoHashMatch to match known-bad photo in cached_photos")
+	}
+	if !incoming.MatchedBadHash || incoming.MatchDistance != 0 || incoming.MatchLabel != "banned" {
+		t.Errorf("unexpected hash match metadata: %+v", incoming)
+	}
 }

@@ -811,6 +811,7 @@ func (b *Bot) EvaluateProfileRiskFallback(tCtx *detector.TriggerContext, profile
 			log.Printf("[Profile Risk] Could not download profile photo for user %d: %v", profile.UserID, err)
 		} else {
 			tCtx.PhotoAnalysis = detector.AnalyzeProfilePhoto(photoBytes)
+			b.applyBadPhotoHashMatch(photoBytes, tCtx.PhotoAnalysis)
 		}
 	}
 

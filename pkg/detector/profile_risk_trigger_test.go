@@ -285,4 +285,37 @@ func TestProfileRiskTrigger_Evaluate(t *testing.T) {
 			t.Errorf("expected normal user not to trigger, got %+v", res)
 		}
 	})
+
+	t.Run("Matched bad photo hash triggers immediate ban", func(t *testing.T) {
+		photo := AnalyzeProfilePhoto(makeTestPNG(200, 200, false))
+		photo.MatchedBadHash = true
+		photo.MatchDistance = 2
+		photo.MatchLabel = "banned"
+		ctx := &TriggerContext{
+			User: &db.User{
+				UserID:     7151464400,
+				FirstName:  "Innocent Name",
+				Username:   "innocent_user",
+				Reputation: 0,
+			},
+			HasPhoto:      true,
+			PhotoAnalysis: photo,
+		}
+		res, err := trig.Evaluate(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.Triggered {
+			t.Fatalf("expected MatchedBadHash to trigger ban")
+		}
+		hasBan := false
+		for _, act := range res.Actions {
+			if act.Type == ActionBanUser {
+				hasBan = true
+			}
+		}
+		if !hasBan {
+			t.Errorf("expected ActionBanUser on bad photo hash match, got %+v", res.Actions)
+		}
+	})
 }

@@ -25,6 +25,9 @@ type PhotoAnalysis struct {
 	IsGraphicOrBanner bool     `json:"is_graphic_or_banner"`
 	RiskScore         int      `json:"risk_score"`
 	Signals           []string `json:"signals,omitempty"`
+	MatchedBadHash    bool     `json:"matched_bad_hash,omitempty"`
+	MatchDistance     int      `json:"match_distance,omitempty"`
+	MatchLabel        string   `json:"match_label,omitempty"`
 }
 
 // AnalyzeProfilePhoto decodes an image byte slice and computes visual risk signals

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -5081,4 +5082,60 @@ func (d *DB) ListCachedPhotos(statusFilter, labelFilter string, limit int) ([]Ca
 		res = append(res, cp)
 	}
 	return res, rows.Err()
+}
+
+// MatchBadPhotoHash checks if sha256Hex or dhashHex matches any known-bad
+// (label in 'banned', 'zero_tolerance') record in cached_photos within maxHamming bits.
+func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*CachedPhoto, int, error) {
+	if sha256Hex == "" && dhashHex == "" {
+		return nil, -1, nil
+	}
+	if maxHamming < 0 {
+		maxHamming = 6
+	}
+	rows, err := d.Query(`
+		SELECT file_unique_id, user_id, sha256, dhash, label, status, audit_reason
+		FROM cached_photos
+		WHERE label IN ('banned', 'zero_tolerance')
+		  AND (sha256 != '' OR dhash != '')
+	`)
+	if err != nil {
+		return nil, -1, err
+	}
+	defer rows.Close()
+
+	var targetDHash uint64
+	hasTargetDHash := false
+	if len(dhashHex) == 16 {
+		if v, err := strconv.ParseUint(dhashHex, 16, 64); err == nil {
+			targetDHash = v
+			hasTargetDHash = true
+		}
+	}
+
+	var best *CachedPhoto
+	bestDist := maxHamming + 1
+	for rows.Next() {
+		var cp CachedPhoto
+		if err := rows.Scan(&cp.FileUniqueID, &cp.UserID, &cp.SHA256, &cp.DHash, &cp.Label, &cp.Status, &cp.AuditReason); err != nil {
+			continue
+		}
+		if sha256Hex != "" && cp.SHA256 != "" && cp.SHA256 == sha256Hex {
+			return &cp, 0, nil
+		}
+		if hasTargetDHash && len(cp.DHash) == 16 {
+			if v, err := strconv.ParseUint(cp.DHash, 16, 64); err == nil {
+				dist := bits.OnesCount64(targetDHash ^ v)
+				if dist <= maxHamming && dist < bestDist {
+					cpCopy := cp
+					best = &cpCopy
+					bestDist = dist
+				}
+			}
+		}
+	}
+	if best != nil {
+		return best, bestDist, nil
+	}
+	return nil, -1, rows.Err()
 }
