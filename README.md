@@ -101,6 +101,7 @@ It manages Telegram groups by tracking user reputation scores, keeping a 7-day c
 14. **Profile Name Spam Keyword Ban (`profile_name_keyword_ban`)**:
     - **Homoglyph Normalization**: Folds visually confusable digits and letters (`o/O/零/〇 -> 0`, `l/L -> 1`) to catch evasive name variations (e.g. `六o0壹天` or `玖Oo壹天` hitting `0壹天`).
     - Evaluates display names against calibrated blocklists for new high-ID users with low reputation.
+    - **DB-Backed Zero-Tolerance Tier**: Also loads `category = 'zero_tolerance'` entries from the `spam_snippets` table at startup (keeping sensitive/easily-mitigated keywords out of source control), scanning display name, bio, personal channel title, and business intro and issuing an immediate ban regardless of `flag_only`.
 
 15. **Primary & Secondary Group Hierarchy & Cross-Group Join Rule (`secondary_group_not_in_primary`)**:
     - **Primary vs. Secondary Groups**: Categorizes monitored Telegram groups into Primary Groups (`is_primary = true`) and Secondary Groups (`is_primary = false`).
@@ -182,6 +183,8 @@ It manages Telegram groups by tracking user reputation scores, keeping a 7-day c
     - **Weighted Scoring Signals**:
       - `"https://wa.me/"` / `"http://wa.me/"` (`+30`) or `"wa.me/"` (`+25`) in bio/profile fields.
       - `"order"` (`+15`, word-boundary) in bio/profile fields.
+      - **Bio `@handle` & Solicitation Signals**: Spammy `@handle` in bio (`+25`), solicitation phrase + `@handle` (`+20`), or generic `@handle` in bio (`+10`).
+      - **Display Name Structural Signals**: Keyword-stuffed long names (`>50` runes, `+20`), suggestive emoji clusters (`+20`) or dense emojis (`>=4`, `+15`), and mixed Latin+CJK names without a username (`>25` runes, `+15`).
       - **Telegram Star (`is_premium`) Bias**: Adds `+15` (`premium_bias_score`) for new/low-rep accounts with Telegram Star / Premium status.
       - **Photo Analysis**: Adds `+5` for a verified photo, `+15` for graphic/text-banner heuristics, and `+5` for low-resolution avatars.
     - **Reputation Devaluation & Enforcement**: Reaching `ban_score_threshold` (`50`) devalues reputation by `-max(score, ban_penalty)` (at least `-50`) and triggers a cross-group ban and message deletion; reaching `flag_score_threshold` (`30`) devalues reputation by `-score` and flags for moderation review.
@@ -409,6 +412,15 @@ detector:
     ban_penalty: 50                    # Minimum reputation devaluation on ban
     premium_bias_score: 15             # Risk bias for new users with Telegram Star (is_premium)
     fetch_photo: true                  # Download and analyze profile photo when primary checks pass
+  statistical_profile:
+    enabled: true                      # DB-trained Naive Bayes classifier over normalized n-grams & profile signals
+    min_high_user_id: 1000000000
+    max_reputation: 5
+    max_user_posts: 5
+    ban_threshold: 0.98                # P(bad) threshold for automatic ban
+    flag_threshold: 0.90               # P(bad) threshold for moderation flag
+    min_df: 2                          # Minimum training document frequency per feature
+    rep_penalty: 50                    # Reputation penalty on statistical ban
 
 shieldy:
   enabled: true                       # Enable Shieldy captcha bot verification
@@ -434,6 +446,7 @@ sleeper_rescan:
 | `/start` | Admin/Mod | Welcome message |
 | `/help` | Admin/Mod | Command reference |
 | `/status` | Admin/Mod | Bot status, metrics, and database stats |
+| `/stats` | Mod Group | 7-day moderation summary PNG card (joins, bans, flags, top triggers) |
 | `/checkperms` | Admin/Mod | Verify bot admin rights in current chat |
 | `/flag [reason]` | Admin/Mod | Reply to a message to flag it for moderation review |
 | `/userinfo <user\|@user>` | Admin/Mod | View user reputation, warning count, profile & post history |

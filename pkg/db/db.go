@@ -4659,3 +4659,153 @@ func (d *DB) ConsumeDryRunGate(actionType string) error {
 func (d *DB) ClearDryRunGate(actionType string) error {
 	return d.ConsumeDryRunGate(actionType)
 }
+
+// DailyModerationStat holds per-day counts for the 7-day moderation summary.
+type DailyModerationStat struct {
+	Date     string `json:"date"`
+	Joins    int    `json:"joins"`
+	Messages int    `json:"messages"`
+	Flags    int    `json:"flags"`
+	Bans     int    `json:"bans"`
+}
+
+// TriggerStat holds aggregated count for a trigger/reason category.
+type TriggerStat struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// ModerationStats7D holds 7-day rolling moderation metrics.
+type ModerationStats7D struct {
+	StartDate     string                `json:"start_date"`
+	EndDate       string                `json:"end_date"`
+	Days          []DailyModerationStat `json:"days"`
+	TotalJoins    int                   `json:"total_joins"`
+	TotalMessages int                   `json:"total_messages"`
+	TotalFlags    int                   `json:"total_flags"`
+	TotalBans     int                   `json:"total_bans"`
+	PendingFlags  int                   `json:"pending_flags"`
+	TopTriggers   []TriggerStat         `json:"top_triggers"`
+}
+
+// GetModerationStats7Days aggregates joins, messages, flags, bans, and top triggers
+// over the 7-day window ending on now's local date.
+func (d *DB) GetModerationStats7Days(now time.Time) (*ModerationStats7D, error) {
+	endDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	startDay := endDay.AddDate(0, 0, -6)
+	startStr := startDay.Format("2006-01-02")
+	endStr := endDay.Format("2006-01-02")
+
+	stats := &ModerationStats7D{
+		StartDate: startStr,
+		EndDate:   endStr,
+		Days:      make([]DailyModerationStat, 7),
+	}
+	dayIdx := make(map[string]int, 7)
+	for i := 0; i < 7; i++ {
+		ds := startDay.AddDate(0, 0, i).Format("2006-01-02")
+		stats.Days[i] = DailyModerationStat{Date: ds}
+		dayIdx[ds] = i
+	}
+
+	fillDaily := func(query string, assign func(idx, cnt int)) error {
+		rows, err := d.Query(query, startStr)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var day string
+			var cnt int
+			if err := rows.Scan(&day, &cnt); err != nil {
+				return err
+			}
+			if idx, ok := dayIdx[day]; ok {
+				assign(idx, cnt)
+			}
+		}
+		return rows.Err()
+	}
+
+	if err := fillDaily(`SELECT substr(joined_at, 1, 10) AS day, count(*) FROM user_joins WHERE substr(joined_at, 1, 10) >= ? GROUP BY day`, func(idx, cnt int) {
+		stats.Days[idx].Joins = cnt
+		stats.TotalJoins += cnt
+	}); err != nil {
+		return nil, err
+	}
+
+	if err := fillDaily(`SELECT substr(created_at, 1, 10) AS day, count(*) FROM messages WHERE substr(created_at, 1, 10) >= ? GROUP BY day`, func(idx, cnt int) {
+		stats.Days[idx].Messages = cnt
+		stats.TotalMessages += cnt
+	}); err != nil {
+		return nil, err
+	}
+
+	if err := fillDaily(`SELECT substr(flagged_at, 1, 10) AS day, count(*) FROM flagged_posts WHERE substr(flagged_at, 1, 10) >= ? GROUP BY day`, func(idx, cnt int) {
+		stats.Days[idx].Flags = cnt
+		stats.TotalFlags += cnt
+	}); err != nil {
+		return nil, err
+	}
+
+	if err := fillDaily(`SELECT substr(flagged_at, 1, 10) AS day, count(*) FROM flagged_posts WHERE status = 'banned' AND substr(flagged_at, 1, 10) >= ? GROUP BY day`, func(idx, cnt int) {
+		stats.Days[idx].Bans = cnt
+		stats.TotalBans += cnt
+	}); err != nil {
+		return nil, err
+	}
+
+	_ = d.QueryRow(`SELECT count(*) FROM flagged_posts WHERE status = 'pending' AND substr(flagged_at, 1, 10) >= ?`, startStr).Scan(&stats.PendingFlags)
+
+	rows, err := d.Query(`SELECT reason FROM flagged_posts WHERE substr(flagged_at, 1, 10) >= ?`, startStr)
+	if err == nil {
+		defer rows.Close()
+		counts := make(map[string]int)
+		for rows.Next() {
+			var r string
+			if err := rows.Scan(&r); err == nil {
+				counts[normalizeStatTriggerLabel(r)]++
+			}
+		}
+		for k, v := range counts {
+			stats.TopTriggers = append(stats.TopTriggers, TriggerStat{Name: k, Count: v})
+		}
+		sortTriggerStatsDesc(stats.TopTriggers)
+		if len(stats.TopTriggers) > 4 {
+			stats.TopTriggers = stats.TopTriggers[:4]
+		}
+	}
+
+	return stats, nil
+}
+
+func normalizeStatTriggerLabel(reason string) string {
+	const prefix = "Detection trigger ("
+	if idx := strings.Index(reason, prefix); idx >= 0 {
+		rest := reason[idx+len(prefix):]
+		if end := strings.IndexByte(rest, ')'); end > 0 {
+			return rest[:end]
+		}
+	}
+	lower := strings.ToLower(reason)
+	switch {
+	case strings.Contains(lower, "link"):
+		return "auto_flag_links"
+	case strings.Contains(lower, "keyword"):
+		return "auto_flag_keyword"
+	case strings.Contains(lower, "low rep"):
+		return "low_rep_flag"
+	case strings.Contains(lower, "ban"):
+		return "manual_ban"
+	default:
+		return "other"
+	}
+}
+
+func sortTriggerStatsDesc(items []TriggerStat) {
+	for i := 1; i < len(items); i++ {
+		for j := i; j > 0 && (items[j].Count > items[j-1].Count || (items[j].Count == items[j-1].Count && items[j].Name < items[j-1].Name)); j-- {
+			items[j], items[j-1] = items[j-1], items[j]
+		}
+	}
+}

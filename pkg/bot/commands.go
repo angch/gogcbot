@@ -45,6 +45,8 @@ func (b *Bot) handleCommand(msg *tgbotapi.Message, user *db.User) {
 		b.cmdHelp(msg)
 	case "status":
 		b.cmdStatus(msg)
+	case "stats":
+		b.cmdStats(msg)
 	case "setsuperadmin":
 		b.cmdSetSuperAdmin(msg, user, isSuperAdmin)
 	case "setmodgroup":
@@ -175,6 +177,40 @@ func (b *Bot) cmdStatus(msg *tgbotapi.Message) {
 		b.cfg.AutoFlag.FlagOnLinks,
 	)
 	b.replyText(msg, statusText)
+}
+
+func (b *Bot) cmdStats(msg *tgbotapi.Message) {
+	if b.cfg.ModerationGroupID != 0 && msg.Chat.ID != b.cfg.ModerationGroupID && !msg.Chat.IsPrivate() {
+		b.replyText(msg, "ℹ️ `/stats` is only available in the Moderation Group.")
+		return
+	}
+
+	stats, err := b.db.GetModerationStats7Days(time.Now())
+	if err != nil {
+		b.replyText(msg, fmt.Sprintf("❌ Error getting 7-day stats: %v", err))
+		return
+	}
+
+	caption := fmt.Sprintf("📊 *7D Moderation* · Joins: `%d` · Bans: `%d` · Flags: `%d` (`%d` pending) · Msgs: `%d`",
+		stats.TotalJoins, stats.TotalBans, stats.TotalFlags, stats.PendingFlags, stats.TotalMessages)
+
+	imgBytes, err := RenderStats7DImage(stats)
+	if err != nil {
+		b.replyText(msg, caption)
+		return
+	}
+
+	photo := tgbotapi.NewPhoto(msg.Chat.ID, tgbotapi.FileBytes{
+		Name:  "stats_7d.png",
+		Bytes: imgBytes,
+	})
+	photo.Caption = caption
+	photo.ParseMode = "Markdown"
+	photo.ReplyToMessageID = msg.MessageID
+	if _, err := b.api.Send(photo); err != nil {
+		log.Printf("[Stats] Failed to send stats image: %v", err)
+		b.replyText(msg, caption)
+	}
 }
 
 func (b *Bot) cmdSetSuperAdmin(msg *tgbotapi.Message, user *db.User, isSuperAdmin bool) {
