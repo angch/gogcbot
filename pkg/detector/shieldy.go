@@ -29,7 +29,7 @@ func IsShieldyChallengeText(text string) bool {
 // IsProfileTriggerID returns true if the trigger ID represents a profile-based detection rule (not message content).
 func IsProfileTriggerID(triggerID string) bool {
 	switch triggerID {
-	case "new_user_spam_bio", "profile_keyword_ban", "red_packet_name", "username_anomaly", "nonsense_bio", "profile_risk":
+	case "new_user_spam_bio", "profile_name_keyword_ban", "profile_keyword_ban", "red_packet_cjk_name", "red_packet_name", "username_anomaly", "nonsense_bio", "profile_risk", "statistical_profile":
 		return true
 	default:
 		return false
@@ -40,11 +40,14 @@ func IsProfileTriggerID(triggerID string) bool {
 func IsProfileBanReason(reason string) bool {
 	lower := strings.ToLower(reason)
 	return strings.Contains(lower, "new_user_spam_bio") ||
+		strings.Contains(lower, "profile_name_keyword_ban") ||
 		strings.Contains(lower, "profile_keyword_ban") ||
+		strings.Contains(lower, "red_packet_cjk_name") ||
 		strings.Contains(lower, "red_packet_name") ||
 		strings.Contains(lower, "username_anomaly") ||
 		strings.Contains(lower, "nonsense_bio") ||
 		strings.Contains(lower, "profile_risk") ||
+		strings.Contains(lower, "statistical_profile") ||
 		strings.Contains(lower, "profile") ||
 		strings.Contains(lower, "bio") ||
 		strings.Contains(lower, "username anomaly") ||

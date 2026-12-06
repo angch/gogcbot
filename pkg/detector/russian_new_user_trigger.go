@@ -1,9 +1,6 @@
 package detector
 
-import (
-	"strings"
-	"unicode"
-)
+import "unicode"
 
 // NewUserRussianTriggerConfig configures thresholds for the Russian/Cyrillic spam detection trigger.
 type NewUserRussianTriggerConfig struct {
@@ -53,54 +50,17 @@ func (t *NewUserRussianTrigger) IsEnabled() bool {
 }
 
 func (t *NewUserRussianTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, error) {
-	if !t.IsEnabled() || !MatchesCohort(ctx, t.cfg.MinHighUserID, t.cfg.MaxReputation, t.cfg.MaxUserPosts) {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Condition 0: Shieldy verification text message ("I am not a bot")
-	if IsShieldyVerificationText(ctx.Text) {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Condition 1: Message text contains Russian/Cyrillic characters
-	text := strings.TrimSpace(ctx.Text)
-	if text == "" {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	if !t.ContainsCyrillic(text) {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	repPenalty := t.cfg.RepPenalty
-	if repPenalty <= 0 {
-		repPenalty = 20
-	}
-
-	reason := "Detection trigger (new_user_russian): High-ID new user with low/no rep sent message containing Russian/Cyrillic characters"
-
-	actions := []Action{
-		{
-			Type:   ActionDeleteMessage,
-			Reason: reason,
-		},
-		{
-			Type:   ActionBanUser,
-			Reason: reason,
-		},
-		{
-			Type:     ActionAdjustReputation,
-			RepDelta: -repPenalty,
-			Reason:   reason,
-		},
-	}
-
-	return &TriggerResult{
-		Triggered: true,
-		TriggerID: t.ID(),
-		Reason:    reason,
-		Actions:   actions,
-	}, nil
+	return evaluateScriptTrigger(
+		ctx,
+		t.IsEnabled(),
+		t.cfg.MinHighUserID,
+		t.cfg.MaxReputation,
+		t.cfg.MaxUserPosts,
+		t.cfg.RepPenalty,
+		t.ID(),
+		"Detection trigger (new_user_russian): High-ID new user with low/no rep sent message containing Russian/Cyrillic characters",
+		t.ContainsCyrillic,
+	)
 }
 
 // IsCyrillic returns true if the rune is part of the Cyrillic script.
@@ -123,51 +83,7 @@ func (t *NewUserRussianTrigger) ContainsCyrillic(text string) bool {
 	if minChars <= 0 {
 		minChars = t.cfg.MinRussianChars
 	}
-	if minChars <= 0 {
-		minChars = 2
-	}
-
-	minRatio := t.cfg.MinCyrillicRatio
-	if minRatio <= 0 {
-		minRatio = 0.15
-	}
-
-	cyrillicCount := 0
-	totalRunes := 0
-	for _, r := range text {
-		if unicode.IsSpace(r) {
-			continue
-		}
-		totalRunes++
-		if IsCyrillic(r) {
-			cyrillicCount++
-		}
-	}
-
-	if totalRunes == 0 || cyrillicCount < minChars {
-		return false
-	}
-
-	ratio := float64(cyrillicCount) / float64(totalRunes)
-
-	// Short messages (<= 50 non-space runes):
-	// Spammers frequently post short Russian phrases (e.g. "Буду покупать юсдт, пишите", "Куплю USDT срочно").
-	// Requires at least minChars Cyrillic characters and a minimal ratio of 0.10 (or >= 5 Cyrillic chars).
-	if totalRunes <= 50 {
-		return cyrillicCount >= 5 || ratio >= 0.10
-	}
-
-	// Medium messages (51 to 150 non-space runes):
-	// Longer text requires at least 5 Cyrillic characters and meets minRatio (default 15%).
-	if totalRunes <= 150 {
-		return cyrillicCount >= 5 && ratio >= minRatio
-	}
-
-	// Long messages (> 150 non-space runes):
-	// Long posts (such as technical articles or discussions) are forgiven if they contain
-	// incidental Cyrillic mentions, quotes, or code. Require at least 10 Cyrillic characters and minRatio,
-	// or an absolute Cyrillic character count >= 25 (a substantial Cyrillic block).
-	return (cyrillicCount >= 10 && ratio >= minRatio) || cyrillicCount >= 25
+	return containsScript(text, IsCyrillic, minChars, t.cfg.MinCyrillicRatio)
 }
 
 // ContainsRussian is an alias for ContainsCyrillic.

@@ -58,34 +58,30 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 	res.Height = h
 
 	// Sample up to a 64x64 grid for fast, deterministic pixel analysis.
-	stepX := max(1, w/64)
-	stepY := max(1, h/64)
+	const gridN = 64
+	nx := min(w, gridN)
+	ny := min(h, gridN)
 
-	var lums [][]float64
-	colorBuckets := make(map[uint16]int)
-	totalSamples := 0
+	lums := make([]float64, nx*ny)
+	var colorBuckets [4096]int
+	totalSamples := nx * ny
 
-	for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
-		var row []float64
-		for x := bounds.Min.X; x < bounds.Max.X; x += stepX {
-			r, g, b, _ := img.At(x, y).RGBA()
+	for y := 0; y < ny; y++ {
+		sy := bounds.Min.Y + (y*h)/ny
+		rowOff := y * nx
+		for x := 0; x < nx; x++ {
+			sx := bounds.Min.X + (x*w)/nx
+			r, g, b, _ := img.At(sx, sy).RGBA()
 			r8 := uint8(r >> 8)
 			g8 := uint8(g >> 8)
 			b8 := uint8(b >> 8)
 
-			lum := 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
-			row = append(row, lum)
+			lums[rowOff+x] = 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
 
 			// Quantize RGB to 4 bits per channel (4096 buckets) to measure flat/uniform backgrounds.
 			bucket := (uint16(r8>>4) << 8) | (uint16(g8>>4) << 4) | uint16(b8>>4)
 			colorBuckets[bucket]++
-			totalSamples++
 		}
-		lums = append(lums, row)
-	}
-
-	if totalSamples == 0 {
-		return res
 	}
 
 	maxBucketCount := 0
@@ -100,17 +96,19 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 	edgePairs := 0
 	sharpEdges := 0
 	const edgeThreshold = 40.0
-	for y := 0; y < len(lums); y++ {
-		for x := 0; x < len(lums[y]); x++ {
-			if x+1 < len(lums[y]) {
+	for y := 0; y < ny; y++ {
+		rowOff := y * nx
+		for x := 0; x < nx; x++ {
+			cur := lums[rowOff+x]
+			if x+1 < nx {
 				edgePairs++
-				if math.Abs(lums[y][x]-lums[y][x+1]) >= edgeThreshold {
+				if math.Abs(cur-lums[rowOff+x+1]) >= edgeThreshold {
 					sharpEdges++
 				}
 			}
-			if y+1 < len(lums) && x < len(lums[y+1]) {
+			if y+1 < ny {
 				edgePairs++
-				if math.Abs(lums[y][x]-lums[y+1][x]) >= edgeThreshold {
+				if math.Abs(cur-lums[rowOff+nx+x]) >= edgeThreshold {
 					sharpEdges++
 				}
 			}

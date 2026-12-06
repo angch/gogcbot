@@ -3,8 +3,6 @@ package detector
 import (
 	"strings"
 	"unicode"
-
-	lingua "github.com/pemistahl/lingua-go"
 )
 
 // NewUserCJKTriggerConfig configures thresholds for the CJK spam detection trigger.
@@ -24,19 +22,16 @@ type NewUserChineseTriggerConfig = NewUserCJKTriggerConfig
 
 // NewUserCJKTrigger detects messages from brand new, high-ID users with low/no rep containing CJK characters.
 type NewUserCJKTrigger struct {
-	cfg      NewUserCJKTriggerConfig
-	detector lingua.LanguageDetector
+	cfg NewUserCJKTriggerConfig
 }
 
 // NewUserChineseTrigger is a type alias for backwards compatibility.
 type NewUserChineseTrigger = NewUserCJKTrigger
 
-// NewNewUserCJKTrigger constructs a new NewUserCJKTrigger with a default Lingua detector.
+// NewNewUserCJKTrigger constructs a new NewUserCJKTrigger.
 func NewNewUserCJKTrigger(cfg NewUserCJKTriggerConfig) *NewUserCJKTrigger {
-	ld := lingua.NewLanguageDetectorBuilder().FromAllLanguages().Build()
 	return &NewUserCJKTrigger{
-		cfg:      cfg,
-		detector: ld,
+		cfg: cfg,
 	}
 }
 
@@ -45,16 +40,13 @@ func NewNewUserChineseTrigger(cfg NewUserChineseTriggerConfig) *NewUserCJKTrigge
 	return NewNewUserCJKTrigger(cfg)
 }
 
-// NewNewUserCJKTriggerWithDetector constructs a new trigger with a custom Lingua LanguageDetector.
-func NewNewUserCJKTriggerWithDetector(cfg NewUserCJKTriggerConfig, ld lingua.LanguageDetector) *NewUserCJKTrigger {
-	return &NewUserCJKTrigger{
-		cfg:      cfg,
-		detector: ld,
-	}
+// NewNewUserCJKTriggerWithDetector is a backwards compatible constructor.
+func NewNewUserCJKTriggerWithDetector(cfg NewUserCJKTriggerConfig, _ any) *NewUserCJKTrigger {
+	return NewNewUserCJKTrigger(cfg)
 }
 
 // NewNewUserChineseTriggerWithDetector is a backwards compatible constructor.
-func NewNewUserChineseTriggerWithDetector(cfg NewUserChineseTriggerConfig, ld lingua.LanguageDetector) *NewUserCJKTrigger {
+func NewNewUserChineseTriggerWithDetector(cfg NewUserChineseTriggerConfig, ld any) *NewUserCJKTrigger {
 	return NewNewUserCJKTriggerWithDetector(cfg, ld)
 }
 
@@ -71,53 +63,49 @@ func (t *NewUserCJKTrigger) IsEnabled() bool {
 }
 
 func (t *NewUserCJKTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, error) {
-	if !t.IsEnabled() || !MatchesCohort(ctx, t.cfg.MinHighUserID, t.cfg.MaxReputation, t.cfg.MaxUserPosts) {
+	return evaluateScriptTrigger(
+		ctx,
+		t.IsEnabled(),
+		t.cfg.MinHighUserID,
+		t.cfg.MaxReputation,
+		t.cfg.MaxUserPosts,
+		t.cfg.RepPenalty,
+		t.ID(),
+		"Detection trigger (new_user_cjk): High-ID new user with low/no rep sent message containing CJK characters",
+		t.ContainsCJK,
+	)
+}
+
+func evaluateScriptTrigger(
+	ctx *TriggerContext,
+	enabled bool,
+	minHighUserID int64,
+	maxReputation, maxUserPosts, repPenalty int,
+	triggerID, reason string,
+	matchFn func(string) bool,
+) (*TriggerResult, error) {
+	if !enabled || !MatchesCohort(ctx, minHighUserID, maxReputation, maxUserPosts) {
 		return &TriggerResult{Triggered: false}, nil
 	}
-
-	// Condition 0: Shieldy verification text message ("I am not a bot")
 	if IsShieldyVerificationText(ctx.Text) {
 		return &TriggerResult{Triggered: false}, nil
 	}
-
-	// Condition 4: Message text contains CJK characters
 	text := strings.TrimSpace(ctx.Text)
-	if text == "" {
+	if text == "" || !matchFn(text) {
 		return &TriggerResult{Triggered: false}, nil
 	}
-
-	if !t.ContainsCJK(text) {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	repPenalty := t.cfg.RepPenalty
 	if repPenalty <= 0 {
 		repPenalty = 20
 	}
-
-	reason := "Detection trigger (new_user_cjk): High-ID new user with low/no rep sent message containing CJK characters"
-
-	actions := []Action{
-		{
-			Type:   ActionDeleteMessage,
-			Reason: reason,
-		},
-		{
-			Type:   ActionBanUser,
-			Reason: reason,
-		},
-		{
-			Type:     ActionAdjustReputation,
-			RepDelta: -repPenalty,
-			Reason:   reason,
-		},
-	}
-
 	return &TriggerResult{
 		Triggered: true,
-		TriggerID: t.ID(),
+		TriggerID: triggerID,
 		Reason:    reason,
-		Actions:   actions,
+		Actions: []Action{
+			{Type: ActionDeleteMessage, Reason: reason},
+			{Type: ActionBanUser, Reason: reason},
+			{Type: ActionAdjustReputation, RepDelta: -repPenalty, Reason: reason},
+		},
 	}, nil
 }
 
@@ -165,51 +153,45 @@ func (t *NewUserCJKTrigger) ContainsCJK(text string) bool {
 	if minChars <= 0 {
 		minChars = t.cfg.MinChineseChars
 	}
+	return containsScript(text, IsCJK, minChars, t.cfg.MinCJKRatio)
+}
+
+// containsScript applies progressive length-based thresholding to detect spam in a target script:
+//   - Short messages (<= 50 non-space runes): >= minChars (default 2) and ratio >= 0.10 (or >= 5 script chars).
+//   - Medium messages (51-150 non-space runes): >= 5 script chars and ratio >= minRatio (default 0.15).
+//   - Long messages (> 150 non-space runes): (>= 10 script chars and ratio >= minRatio) or >= 25 script chars.
+func containsScript(text string, matchRune func(rune) bool, minChars int, minRatio float64) bool {
 	if minChars <= 0 {
 		minChars = 2
 	}
-
-	minRatio := t.cfg.MinCJKRatio
 	if minRatio <= 0 {
 		minRatio = 0.15
 	}
 
-	cjkCount := 0
+	scriptCount := 0
 	totalRunes := 0
 	for _, r := range text {
 		if unicode.IsSpace(r) {
 			continue
 		}
 		totalRunes++
-		if IsCJK(r) {
-			cjkCount++
+		if matchRune(r) {
+			scriptCount++
 		}
 	}
 
-	if totalRunes == 0 || cjkCount < minChars {
+	if totalRunes == 0 || scriptCount < minChars {
 		return false
 	}
 
-	cjkRatio := float64(cjkCount) / float64(totalRunes)
-
-	// Short messages (<= 50 non-space runes):
-	// Spammers frequently post short CJK phrases (e.g. "六栢o壹天", "Hello 你好").
-	// Requires at least minChars CJK characters and a minimal ratio of 0.10 (or >= 5 CJK chars).
+	ratio := float64(scriptCount) / float64(totalRunes)
 	if totalRunes <= 50 {
-		return cjkCount >= 5 || cjkRatio >= 0.10
+		return scriptCount >= 5 || ratio >= 0.10
 	}
-
-	// Medium messages (51 to 150 non-space runes):
-	// Longer text requires at least 5 CJK characters and meets minRatio (default 15%).
 	if totalRunes <= 150 {
-		return cjkCount >= 5 && cjkRatio >= minRatio
+		return scriptCount >= 5 && ratio >= minRatio
 	}
-
-	// Long messages (> 150 non-space runes):
-	// Long posts (such as technical articles or discussions) are forgiven if they contain
-	// incidental CJK mentions, quotes, or code. Require at least 10 CJK characters and minRatio,
-	// or an absolute CJK character count >= 25 (a substantial CJK block).
-	return (cjkCount >= 10 && cjkRatio >= minRatio) || cjkCount >= 25
+	return (scriptCount >= 10 && ratio >= minRatio) || scriptCount >= 25
 }
 
 // ContainsChinese is a backwards-compatible alias for ContainsCJK.
