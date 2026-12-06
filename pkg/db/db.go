@@ -5108,8 +5108,12 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 	hasTargetDHash := false
 	if len(dhashHex) == 16 {
 		if v, err := strconv.ParseUint(dhashHex, 16, 64); err == nil {
-			targetDHash = v
-			hasTargetDHash = true
+			// Skip low-entropy (nearly blank/flat-color) dHashes from fuzzy matching
+			// to prevent false-positive collisions on solid-color avatars.
+			if ones := bits.OnesCount64(v); ones >= 8 && ones <= 56 {
+				targetDHash = v
+				hasTargetDHash = true
+			}
 		}
 	}
 
@@ -5125,6 +5129,9 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 		}
 		if hasTargetDHash && len(cp.DHash) == 16 {
 			if v, err := strconv.ParseUint(cp.DHash, 16, 64); err == nil {
+				if ones := bits.OnesCount64(v); ones < 8 || ones > 56 {
+					continue
+				}
 				dist := bits.OnesCount64(targetDHash ^ v)
 				if dist <= maxHamming && dist < bestDist {
 					cpCopy := cp

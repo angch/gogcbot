@@ -116,4 +116,17 @@ func TestPhotoCache_DBSaveAndZeroStorePurge(t *testing.T) {
 	if !incoming.MatchedBadHash || incoming.MatchDistance != 0 || incoming.MatchLabel != "banned" {
 		t.Errorf("unexpected hash match metadata: %+v", incoming)
 	}
+
+	// Low-entropy (nearly blank/flat-color) dHashes must not fuzzy-match
+	_ = b.db.UpsertCachedPhoto(&db.CachedPhoto{
+		FileUniqueID: "flat_banned_1",
+		UserID:       9000000010,
+		SHA256:       "deadbeef01",
+		DHash:        "0000006a00000000",
+		Label:        "banned",
+		Status:       "purged",
+	})
+	if m, _, err := b.db.MatchBadPhotoHash("different_sha", "0000404848000000", 6); err != nil || m != nil {
+		t.Errorf("expected low-entropy dHashes not to fuzzy-match, got %+v (err=%v)", m, err)
+	}
 }
