@@ -280,6 +280,11 @@ CGO_ENABLED=0 go build -o gogcbot main.go
 ./gogcbot seedmembers --config config.yaml --api-id 12345678 --api-hash "your_api_hash"
 ./gogcbot seedmembers --config config.yaml --dry-run
 TG_API_ID=12345678 TG_API_HASH="your_api_hash" ./gogcbot seedmembers --config config.yaml
+
+# 15. Offline audit of cached_photos fingerprints (SHA-256, 64-bit dHash), labels, and retention purges
+./gogcbot photo-audit --config config.yaml --limit 50
+./gogcbot photo-audit --config config.yaml --dhash <16-hex-dhash> --max-hamming 6
+./gogcbot photo-audit --config config.yaml --purge-banned --purge-older-than 7
 ```
 
 ### OS System Service Management (Windows Service / Systemd / launchd)
