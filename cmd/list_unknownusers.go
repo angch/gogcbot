@@ -2,11 +2,8 @@ package cmd
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
-	"github.com/angch/gogcbot/pkg/config"
 	"github.com/angch/gogcbot/pkg/db"
 	"github.com/spf13/cobra"
 )
@@ -31,19 +28,9 @@ Use --max-posts / -m to adjust the message count threshold (default 5).
 Use --max-rep / -r to adjust the reputation threshold (default 20, -1 for any reputation).
 Use --ban / -b to automatically ban all users matching the spam filter in the database.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadConfig(cfgFile)
+		cfg, database, _, err := openConfigAndDB(cfgFile)
 		if err != nil {
-			return fmt.Errorf("failed to load configuration from '%s': %w", cfgFile, err)
-		}
-
-		dbPath := cfg.DBPath
-		if !filepath.IsAbs(dbPath) {
-			dbPath = filepath.Join(filepath.Dir(cfgFile), dbPath)
-		}
-
-		database, err := db.OpenDB(dbPath)
-		if err != nil {
-			return fmt.Errorf("failed to open database at '%s': %w", dbPath, err)
+			return err
 		}
 		defer database.Close()
 
@@ -96,16 +83,7 @@ Use --ban / -b to automatically ban all users matching the spam filter in the da
 
 		markdownReport := db.GenerateUnknownUsersMarkdown(items, opts)
 
-		if listUnknownUsersOutputFile != "" {
-			if err := os.WriteFile(listUnknownUsersOutputFile, []byte(markdownReport), 0644); err != nil {
-				return fmt.Errorf("failed to write Markdown report to '%s': %w", listUnknownUsersOutputFile, err)
-			}
-			fmt.Printf("✅ Unknown/new user directory Markdown report written to '%s' (%d users found)\n", listUnknownUsersOutputFile, len(items))
-			return nil
-		}
-
-		fmt.Print(markdownReport)
-		return nil
+		return writeReportOutput(cmd.OutOrStdout(), listUnknownUsersOutputFile, markdownReport, fmt.Sprintf("Unknown/new user directory Markdown report (%d users found) written to", len(items)))
 	},
 }
 

@@ -2,10 +2,7 @@ package cmd
 
 import (
 	"fmt"
-	"path/filepath"
 
-	"github.com/angch/gogcbot/pkg/config"
-	"github.com/angch/gogcbot/pkg/db"
 	"github.com/spf13/cobra"
 )
 
@@ -21,27 +18,14 @@ var knownDataCmd = &cobra.Command{
 	Long: `Inspect and synchronize the known good (rep >= 50) and known bad (banned users)
 datasets stored in SQLite for rule validation and regression testing.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadConfig(cfgFile)
+		_, database, _, err := openConfigAndDB(cfgFile)
 		if err != nil {
-			return fmt.Errorf("failed to load config from '%s': %w", cfgFile, err)
-		}
-
-		dbPath := cfg.DBPath
-		if !filepath.IsAbs(dbPath) {
-			dbPath = filepath.Join(filepath.Dir(cfgFile), dbPath)
-		}
-
-		database, err := db.OpenDB(dbPath)
-		if err != nil {
-			return fmt.Errorf("failed to open database at '%s': %w", dbPath, err)
+			return err
 		}
 		defer database.Close()
 
 		out := cmd.OutOrStdout()
-		syncFlag, _ := cmd.Flags().GetBool("sync")
-		listFlag, _ := cmd.Flags().GetBool("list")
-
-		if syncFlag {
+		if knownDataSync {
 			goodCnt, err := database.PopulateKnownGoodFromUsers(50)
 			if err != nil {
 				return fmt.Errorf("failed to populate known good data: %w", err)
@@ -67,7 +51,7 @@ datasets stored in SQLite for rule validation and regression testing.`,
 		fmt.Fprintf(out, "Known Good Users (rep >= 50) : %d\n", len(goodUsers))
 		fmt.Fprintf(out, "Known Bad Users (banned)     : %d\n\n", len(badUsers))
 
-		if listFlag {
+		if knownDataList {
 			fmt.Fprintln(out, "🟢 Known Good Profiles:")
 			for i, u := range goodUsers {
 				username := "@" + u.Username

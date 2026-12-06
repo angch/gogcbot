@@ -2,11 +2,8 @@ package cmd
 
 import (
 	"fmt"
-	"path/filepath"
 
 	"github.com/angch/gogcbot/pkg/bot"
-	"github.com/angch/gogcbot/pkg/config"
-	"github.com/angch/gogcbot/pkg/db"
 	"github.com/spf13/cobra"
 )
 
@@ -18,19 +15,9 @@ var validateRulesCmd = &cobra.Command{
 and known bad data (banned spammers) in the SQLite database, bypassing reputation
 and banned requirements to ensure no false-positive regressions.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadConfig(cfgFile)
+		cfg, database, _, err := openConfigAndDB(cfgFile)
 		if err != nil {
-			return fmt.Errorf("failed to load config from '%s': %w", cfgFile, err)
-		}
-
-		dbPath := cfg.DBPath
-		if !filepath.IsAbs(dbPath) {
-			dbPath = filepath.Join(filepath.Dir(cfgFile), dbPath)
-		}
-
-		database, err := db.OpenDB(dbPath)
-		if err != nil {
-			return fmt.Errorf("failed to open database at '%s': %w", dbPath, err)
+			return err
 		}
 		defer database.Close()
 

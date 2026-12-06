@@ -2,9 +2,7 @@ package cmd
 
 import (
 	"fmt"
-	"path/filepath"
 
-	"github.com/angch/gogcbot/pkg/config"
 	"github.com/angch/gogcbot/pkg/db"
 	"github.com/spf13/cobra"
 )
@@ -13,19 +11,9 @@ var statusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Inspect database stats and configuration status",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadConfig(cfgFile)
+		cfg, database, _, err := openConfigAndDB(cfgFile)
 		if err != nil {
-			return fmt.Errorf("failed to load configuration from '%s': %w\n-> Action: Ensure '%s' exists, or run 'gogcbot init-config' to create a default configuration.", cfgFile, err, cfgFile)
-		}
-
-		dbPath := cfg.DBPath
-		if !filepath.IsAbs(dbPath) {
-			dbPath = filepath.Join(filepath.Dir(cfgFile), dbPath)
-		}
-
-		database, err := db.OpenDB(dbPath)
-		if err != nil {
-			return fmt.Errorf("failed to open database at '%s': %w\n-> Action: Verify that '%s' exists and you have read/write permissions.", dbPath, err, dbPath)
+			return err
 		}
 		defer database.Close()
 

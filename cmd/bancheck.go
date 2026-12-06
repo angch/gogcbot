@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/angch/gogcbot/pkg/bot"
-	"github.com/angch/gogcbot/pkg/config"
 	"github.com/angch/gogcbot/pkg/db"
 	"github.com/spf13/cobra"
 )
@@ -28,41 +26,14 @@ var banCheckCmd = &cobra.Command{
 across all monitored Telegram channels and groups. If a banned user is found unbanned, issues
 a kick ban. Requests and kick bans are strictly throttled to at most 1 request per second.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadConfig(cfgFile)
+		_, database, b, dbPath, err := openBot(cfgFile)
 		if err != nil {
-			return fmt.Errorf("failed to load config from '%s': %w", cfgFile, err)
-		}
-
-		if cfg.TelegramToken == "" {
-			return fmt.Errorf("telegram_token is required to query Telegram API and verify bans")
-		}
-
-		dbPath := cfg.DBPath
-		if !filepath.IsAbs(dbPath) {
-			dbPath = filepath.Join(filepath.Dir(cfgFile), dbPath)
-		}
-
-		database, err := db.OpenDB(dbPath)
-		if err != nil {
-			return fmt.Errorf("failed to open database at '%s': %w", dbPath, err)
+			return err
 		}
 		defer database.Close()
 
-		b, err := bot.NewBot(cfg, database)
-		if err != nil {
-			return fmt.Errorf("failed to initialize Telegram bot engine: %w", err)
-		}
-
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-		go func() {
-			<-sigChan
-			fmt.Println("\nReceived interrupt signal, stopping ban check gracefully...")
-			cancel()
-		}()
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 
 		delay := time.Duration(banCheckDelayMs) * time.Millisecond
 		if delay < time.Second {

@@ -3,10 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 
-	"github.com/angch/gogcbot/pkg/config"
 	"github.com/angch/gogcbot/pkg/db"
 	"github.com/spf13/cobra"
 )
@@ -25,19 +22,9 @@ Includes core user record, cached Telegram profile & bio, spam bio matching stat
 logged messages, reputation change logs, and moderation flags/bans.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadConfig(cfgFile)
+		cfg, database, _, err := openConfigAndDB(cfgFile)
 		if err != nil {
-			return fmt.Errorf("failed to load configuration from '%s': %w\n-> Action: Ensure '%s' exists, or run 'gogcbot init-config' to create a default configuration.", cfgFile, err, cfgFile)
-		}
-
-		dbPath := cfg.DBPath
-		if !filepath.IsAbs(dbPath) {
-			dbPath = filepath.Join(filepath.Dir(cfgFile), dbPath)
-		}
-
-		database, err := db.OpenDB(dbPath)
-		if err != nil {
-			return fmt.Errorf("failed to open database at '%s': %w\n-> Action: Verify that '%s' exists and you have read/write permissions.", dbPath, err, dbPath)
+			return err
 		}
 		defer database.Close()
 
@@ -57,16 +44,7 @@ logged messages, reputation change logs, and moderation flags/bans.`,
 			outputContent = db.FormatUserDump(dump)
 		}
 
-		if userOutputFile != "" {
-			if err := os.WriteFile(userOutputFile, []byte(outputContent), 0644); err != nil {
-				return fmt.Errorf("failed to write output to '%s': %w", userOutputFile, err)
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "✅ User dossier successfully saved to: %s\n", userOutputFile)
-			return nil
-		}
-
-		fmt.Fprint(cmd.OutOrStdout(), outputContent)
-		return nil
+		return writeReportOutput(cmd.OutOrStdout(), userOutputFile, outputContent, "User dossier successfully saved to")
 	},
 }
 

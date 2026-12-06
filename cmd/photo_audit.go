@@ -2,12 +2,8 @@ package cmd
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/angch/gogcbot/pkg/config"
-	"github.com/angch/gogcbot/pkg/db"
 	"github.com/angch/gogcbot/pkg/detector"
 	"github.com/spf13/cobra"
 )
@@ -29,17 +25,9 @@ var photoAuditCmd = &cobra.Command{
 and purge audit records directly from SQLite without starting the Telegram bot
 or transmitting any images over Telegram.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadConfig(cfgFile)
+		_, database, _, err := openConfigAndDB(cfgFile)
 		if err != nil {
-			return fmt.Errorf("failed to load config from '%s': %w", cfgFile, err)
-		}
-		dbPath := cfg.DBPath
-		if !filepath.IsAbs(dbPath) {
-			dbPath = filepath.Join(filepath.Dir(cfgFile), dbPath)
-		}
-		database, err := db.OpenDB(dbPath)
-		if err != nil {
-			return fmt.Errorf("failed to open database at '%s': %w", dbPath, err)
+			return err
 		}
 		defer database.Close()
 
@@ -51,40 +39,17 @@ or transmitting any images over Telegram.`,
 			if err != nil {
 				return err
 			}
-			removed := 0
-			for _, p := range paths {
-				if os.Remove(p) == nil {
-					removed++
-				}
-			}
+			removed := removeLocalFiles(paths)
 			fmt.Fprintf(out, "Purged %d expired local photo files (older than %d days); hashes retained.\n", removed, photoAuditPurgeOlderDays)
 		}
 
 		if photoAuditPurgeBanned {
-			rows, err := database.Query(`SELECT DISTINCT c.user_id FROM cached_photos c JOIN users u ON c.user_id = u.user_id WHERE u.is_banned = 1 AND c.status = 'cached'`)
+			usersCount, paths, err := database.PurgeBannedCachedPhotos("manual_audit_purge_banned")
 			if err != nil {
 				return err
 			}
-			var bannedUIDs []int64
-			for rows.Next() {
-				var uid int64
-				if rows.Scan(&uid) == nil {
-					bannedUIDs = append(bannedUIDs, uid)
-				}
-			}
-			rows.Close()
-			purgedFiles := 0
-			for _, uid := range bannedUIDs {
-				paths, err := database.PurgeCachedPhotoByUserID(uid, "banned", "manual_audit_purge_banned")
-				if err == nil {
-					for _, p := range paths {
-						if os.Remove(p) == nil {
-							purgedFiles++
-						}
-					}
-				}
-			}
-			fmt.Fprintf(out, "Purged %d banned user records (%d local files removed); hashes retained.\n", len(bannedUIDs), purgedFiles)
+			purgedFiles := removeLocalFiles(paths)
+			fmt.Fprintf(out, "Purged %d banned user records (%d local files removed); hashes retained.\n", usersCount, purgedFiles)
 		}
 
 		records, err := database.ListCachedPhotos(photoAuditStatus, photoAuditLabel, photoAuditLimit)

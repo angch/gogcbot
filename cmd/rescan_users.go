@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/angch/gogcbot/pkg/bot"
-	"github.com/angch/gogcbot/pkg/config"
 	"github.com/angch/gogcbot/pkg/db"
 	"github.com/spf13/cobra"
 )
@@ -34,41 +32,14 @@ var rescanUsersCmd = &cobra.Command{
 usernames, and profile bios from Telegram API. Re-evaluates join rules (e.g. red_packet_cjk_name,
 new_user_spam_bio) and shows possible actions (dry-run by default). Use --live to execute bans.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadConfig(cfgFile)
+		_, database, b, dbPath, err := openBot(cfgFile)
 		if err != nil {
-			return fmt.Errorf("failed to load config from '%s': %w", cfgFile, err)
-		}
-
-		if cfg.TelegramToken == "" {
-			return fmt.Errorf("telegram_token is required to query Telegram API for user profiles")
-		}
-
-		dbPath := cfg.DBPath
-		if !filepath.IsAbs(dbPath) {
-			dbPath = filepath.Join(filepath.Dir(cfgFile), dbPath)
-		}
-
-		database, err := db.OpenDB(dbPath)
-		if err != nil {
-			return fmt.Errorf("failed to open database at '%s': %w", dbPath, err)
+			return err
 		}
 		defer database.Close()
 
-		b, err := bot.NewBot(cfg, database)
-		if err != nil {
-			return fmt.Errorf("failed to initialize Telegram bot engine: %w", err)
-		}
-
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-		go func() {
-			<-sigChan
-			fmt.Println("\nReceived interrupt signal, stopping rescan gracefully...")
-			cancel()
-		}()
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 
 		delay := time.Duration(rescanDelayMs) * time.Millisecond
 		if delay <= 0 {
@@ -135,16 +106,11 @@ new_user_spam_bio) and shows possible actions (dry-run by default). Use --live t
 				}
 				fmt.Fprintf(out, "[%d/%d] 🚫 User %d (@%s) TRIGGERED RULE '%s'%s: %s\n", curr, total, u.UserID, u.Username, triggeredRule, dryTag, reason)
 			} else {
-				bioSnippet := ""
+				rawBio := ""
 				if p != nil {
-					bioSnippet = p.Bio
-					if len(bioSnippet) > 30 {
-						bioSnippet = bioSnippet[:27] + "..."
-					}
+					rawBio = p.Bio
 				}
-				if bioSnippet == "" {
-					bioSnippet = "(clean / no bio)"
-				}
+				bioSnippet := truncateSnippet(rawBio, 30, "(clean / no bio)")
 				fmt.Fprintf(out, "[%d/%d] ✨ User %d (@%s - %s %s) | Rep: %d | Bio: %s\n", curr, total, u.UserID, u.Username, u.FirstName, u.LastName, u.Reputation, bioSnippet)
 			}
 		})

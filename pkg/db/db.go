@@ -4987,3 +4987,31 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 	}
 	return nil, -1, rows.Err()
 }
+
+// PurgeBannedCachedPhotos marks all cached photos belonging to banned users as purged
+// and returns the number of affected users along with local file paths to remove.
+func (d *DB) PurgeBannedCachedPhotos(auditReason string) (int, []string, error) {
+	rows, err := d.Query(`SELECT DISTINCT c.user_id FROM cached_photos c JOIN users u ON c.user_id = u.user_id WHERE u.is_banned = 1 AND c.status = 'cached'`)
+	if err != nil {
+		return 0, nil, err
+	}
+	var bannedUIDs []int64
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err == nil {
+			bannedUIDs = append(bannedUIDs, uid)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	var paths []string
+	for _, uid := range bannedUIDs {
+		p, err := d.PurgeCachedPhotoByUserID(uid, "banned", auditReason)
+		if err == nil {
+			paths = append(paths, p...)
+		}
+	}
+	return len(bannedUIDs), paths, nil
+}
