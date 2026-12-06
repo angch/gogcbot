@@ -48,27 +48,7 @@ func (t *ProfileRiskTrigger) IsEnabled() bool {
 // IsEligible checks whether the user in ctx is within the new/low-reputation cohort
 // eligible for fallback profile/photo risk scoring.
 func (t *ProfileRiskTrigger) IsEligible(ctx *TriggerContext) bool {
-	if !t.IsEnabled() || ctx == nil || ctx.User == nil {
-		return false
-	}
-	if ctx.User.IsAdmin || ctx.User.Reputation >= 100 {
-		return false
-	}
-	maxRep := t.cfg.MaxReputation
-	if maxRep <= 0 {
-		maxRep = 5
-	}
-	if ctx.User.Reputation > maxRep {
-		return false
-	}
-	maxPosts := t.cfg.MaxUserPosts
-	if maxPosts <= 0 {
-		maxPosts = 5
-	}
-	if ctx.UserMessageCount > maxPosts {
-		return false
-	}
-	return true
+	return t.IsEnabled() && MatchesLowRepCohort(ctx, t.cfg.MaxReputation, t.cfg.MaxUserPosts, true)
 }
 
 func (t *ProfileRiskTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, error) {
@@ -182,20 +162,7 @@ func (t *ProfileRiskTrigger) NeedsPhotoAnalysis(ctx *TriggerContext) bool {
 }
 
 func (t *ProfileRiskTrigger) computePrePhotoScore(ctx *TriggerContext) (int, []string) {
-	var profileTexts []string
-	if s := strings.TrimSpace(ctx.UserBio); s != "" {
-		profileTexts = append(profileTexts, s)
-	}
-	if s := strings.TrimSpace(ctx.PersonalChatTitle); s != "" {
-		profileTexts = append(profileTexts, s)
-	}
-	if s := strings.TrimSpace(ctx.PersonalChatUsername); s != "" {
-		profileTexts = append(profileTexts, s)
-	}
-	if s := strings.TrimSpace(ctx.BusinessIntro); s != "" {
-		profileTexts = append(profileTexts, s)
-	}
-	combinedText := strings.Join(profileTexts, " | ")
+	combinedText := strings.Join(ctx.ProfileTexts(false, true), " | ")
 	lowerText := strings.ToLower(combinedText)
 
 	score := 0

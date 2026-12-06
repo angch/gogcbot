@@ -267,68 +267,51 @@ func (d *Detector) ValidateAgainstKnownGoodAndBad(database *db.DB) (*KnownDataVa
 			testUserIDs = append(testUserIDs, 5000000000+kgCopy.UserID)
 		}
 
+		evalAndRecord := func(ctx *TriggerContext, prof *db.UserProfile, contextType string, dst *[]RuleMatchViolation) {
+			resList, err := d.Evaluate(ctx)
+			if err != nil {
+				return
+			}
+			for _, res := range resList {
+				if res != nil && res.Triggered {
+					*dst = append(*dst, RuleMatchViolation{
+						TriggerID:   res.TriggerID,
+						TriggerName: d.getTriggerName(res.TriggerID),
+						User:        ctx.User,
+						Message:     ctx.Message,
+						Profile:     prof,
+						ContextType: contextType,
+						Reason:      res.Reason,
+					})
+				}
+			}
+		}
+
+		kgProfile := &db.UserProfile{
+			UserID:               kgCopy.UserID,
+			Username:             kgCopy.Username,
+			FirstName:            kgCopy.FirstName,
+			LastName:             kgCopy.LastName,
+			Bio:                  kgCopy.Bio,
+			PersonalChatTitle:    kgCopy.PersonalChatTitle,
+			PersonalChatUsername: kgCopy.PersonalChatUsername,
+			BusinessIntro:        kgCopy.BusinessIntro,
+			HasPhoto:             kgCopy.HasPhoto,
+			PhotoCount:           kgCopy.PhotoCount,
+		}
+
 		for _, testUID := range testUserIDs {
 			// (A) Join context
 			joinCtx := baseCtx(testUID)
 			joinCtx.IsNewUser = true
 			joinCtx.UserMessageCount = 0
-			joinRes, err := d.Evaluate(joinCtx)
-			if err == nil {
-				for _, res := range joinRes {
-					if res != nil && res.Triggered {
-						report.FalsePositives = append(report.FalsePositives, RuleMatchViolation{
-							TriggerID:   res.TriggerID,
-							TriggerName: d.getTriggerName(res.TriggerID),
-							User:        joinCtx.User,
-							Profile: &db.UserProfile{
-								UserID:               kgCopy.UserID,
-								Username:             kgCopy.Username,
-								FirstName:            kgCopy.FirstName,
-								LastName:             kgCopy.LastName,
-								Bio:                  kgCopy.Bio,
-								PersonalChatTitle:    kgCopy.PersonalChatTitle,
-								PersonalChatUsername: kgCopy.PersonalChatUsername,
-								BusinessIntro:        kgCopy.BusinessIntro,
-								HasPhoto:             kgCopy.HasPhoto,
-								PhotoCount:           kgCopy.PhotoCount,
-							},
-							ContextType: "known_good_join",
-							Reason:      res.Reason,
-						})
-					}
-				}
-			}
+			evalAndRecord(joinCtx, kgProfile, "known_good_join", &report.FalsePositives)
 
 			// (B) Rescan context
 			rescanCtx := baseCtx(testUID)
 			rescanCtx.IsNewUser = false
 			rescanCtx.UserMessageCount = len(kgCopy.SampleMessages)
-			rescanRes, err := d.Evaluate(rescanCtx)
-			if err == nil {
-				for _, res := range rescanRes {
-					if res != nil && res.Triggered {
-						report.FalsePositives = append(report.FalsePositives, RuleMatchViolation{
-							TriggerID:   res.TriggerID,
-							TriggerName: d.getTriggerName(res.TriggerID),
-							User:        rescanCtx.User,
-							Profile: &db.UserProfile{
-								UserID:               kgCopy.UserID,
-								Username:             kgCopy.Username,
-								FirstName:            kgCopy.FirstName,
-								LastName:             kgCopy.LastName,
-								Bio:                  kgCopy.Bio,
-								PersonalChatTitle:    kgCopy.PersonalChatTitle,
-								PersonalChatUsername: kgCopy.PersonalChatUsername,
-								BusinessIntro:        kgCopy.BusinessIntro,
-								HasPhoto:             kgCopy.HasPhoto,
-								PhotoCount:           kgCopy.PhotoCount,
-							},
-							ContextType: "known_good_rescan",
-							Reason:      res.Reason,
-						})
-					}
-				}
-			}
+			evalAndRecord(rescanCtx, kgProfile, "known_good_rescan", &report.FalsePositives)
 
 			// (C) Sample Messages context
 			for idx, msgText := range kgCopy.SampleMessages {
@@ -342,21 +325,7 @@ func (d *Detector) ValidateAgainstKnownGoodAndBad(database *db.DB) (*KnownDataVa
 					UserID:    testUID,
 					Text:      msgText,
 				}
-				msgRes, err := d.Evaluate(msgCtx)
-				if err == nil {
-					for _, res := range msgRes {
-						if res != nil && res.Triggered {
-							report.FalsePositives = append(report.FalsePositives, RuleMatchViolation{
-								TriggerID:   res.TriggerID,
-								TriggerName: d.getTriggerName(res.TriggerID),
-								User:        msgCtx.User,
-								Message:     msgCtx.Message,
-								ContextType: "known_good_message",
-								Reason:      res.Reason,
-							})
-						}
-					}
-				}
+				evalAndRecord(msgCtx, nil, "known_good_message", &report.FalsePositives)
 			}
 
 			// (D) Secondary group context (testing that primary members are not flagged in secondary groups)
@@ -365,20 +334,7 @@ func (d *Detector) ValidateAgainstKnownGoodAndBad(database *db.DB) (*KnownDataVa
 			secCtx.UserMessageCount = 0
 			secCtx.IsSecondaryGroup = true
 			secCtx.IsMemberOfPrimaryGroup = true
-			secRes, err := d.Evaluate(secCtx)
-			if err == nil {
-				for _, res := range secRes {
-					if res != nil && res.Triggered {
-						report.FalsePositives = append(report.FalsePositives, RuleMatchViolation{
-							TriggerID:   res.TriggerID,
-							TriggerName: d.getTriggerName(res.TriggerID),
-							User:        secCtx.User,
-							ContextType: "known_good_secondary_group",
-							Reason:      res.Reason,
-						})
-					}
-				}
-			}
+			evalAndRecord(secCtx, nil, "known_good_secondary_group", &report.FalsePositives)
 		}
 	}
 
@@ -410,8 +366,7 @@ func (d *Detector) ValidateAgainstKnownGoodAndBad(database *db.DB) (*KnownDataVa
 			UserMessageCount:     0,
 		}
 
-		resList, err := d.Evaluate(badCtx)
-		if err == nil {
+		if resList, err := d.Evaluate(badCtx); err == nil {
 			for _, res := range resList {
 				if res != nil && res.Triggered {
 					report.KnownBadMatches = append(report.KnownBadMatches, RuleMatchViolation{
@@ -439,8 +394,7 @@ func (d *Detector) ValidateAgainstKnownGoodAndBad(database *db.DB) (*KnownDataVa
 					Text:      msgText,
 				},
 			}
-			mResList, err := d.Evaluate(msgCtx)
-			if err == nil {
+			if mResList, err := d.Evaluate(msgCtx); err == nil {
 				for _, res := range mResList {
 					if res != nil && res.Triggered {
 						report.KnownBadMatches = append(report.KnownBadMatches, RuleMatchViolation{

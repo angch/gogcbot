@@ -53,54 +53,12 @@ func (t *NewUserSpamBioTrigger) IsEnabled() bool {
 }
 
 func (t *NewUserSpamBioTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, error) {
-	if !t.IsEnabled() || ctx == nil {
+	if !t.IsEnabled() || !MatchesLowRepCohort(ctx, t.cfg.MaxReputation, t.cfg.MaxUserPosts, true) {
 		return &TriggerResult{Triggered: false}, nil
 	}
 
-	if ctx.User == nil {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Whitelist: Admins and high reputation users (>= 100) are exempt
-	if ctx.User.IsAdmin || ctx.User.Reputation >= 100 {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Condition 1: Whitelist / Max reputation check
-	maxRep := t.cfg.MaxReputation
-	if maxRep <= 0 {
-		maxRep = 5
-	}
-	if ctx.User.Reputation > maxRep {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Condition 2: Max user posts (new user check)
-	maxPosts := t.cfg.MaxUserPosts
-	if maxPosts <= 0 {
-		maxPosts = 5
-	}
-	if ctx.UserMessageCount > maxPosts {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Condition 3: Check user display name, bio, personal channel title/username, and business intro
-	var profileTexts []string
-	if strings.TrimSpace(ctx.DisplayName()) != "" {
-		profileTexts = append(profileTexts, ctx.DisplayName())
-	}
-	if strings.TrimSpace(ctx.UserBio) != "" {
-		profileTexts = append(profileTexts, ctx.UserBio)
-	}
-	if strings.TrimSpace(ctx.PersonalChatTitle) != "" {
-		profileTexts = append(profileTexts, ctx.PersonalChatTitle)
-	}
-	if strings.TrimSpace(ctx.PersonalChatUsername) != "" {
-		profileTexts = append(profileTexts, ctx.PersonalChatUsername)
-	}
-	if strings.TrimSpace(ctx.BusinessIntro) != "" {
-		profileTexts = append(profileTexts, ctx.BusinessIntro)
-	}
+	// Check user display name, bio, personal channel title/username, and business intro
+	profileTexts := ctx.ProfileTexts(true, true)
 
 	var matched []string
 	if len(profileTexts) > 0 {

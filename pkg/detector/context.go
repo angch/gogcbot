@@ -1,6 +1,8 @@
 package detector
 
 import (
+	"strings"
+
 	"github.com/angch/gogcbot/pkg/db"
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -46,6 +48,33 @@ func (ctx *TriggerContext) DisplayName() string {
 		return ""
 	}
 	return ctx.User.DisplayName()
+}
+
+// ProfileTexts returns non-empty trimmed profile text fields in a consistent order.
+func (ctx *TriggerContext) ProfileTexts(includeName, includeChannelHandle bool) []string {
+	if ctx == nil {
+		return nil
+	}
+	var out []string
+	if includeName {
+		if s := strings.TrimSpace(ctx.DisplayName()); s != "" {
+			out = append(out, s)
+		}
+	}
+	for _, field := range []string{ctx.UserBio, ctx.PersonalChatTitle} {
+		if s := strings.TrimSpace(field); s != "" {
+			out = append(out, s)
+		}
+	}
+	if includeChannelHandle {
+		if s := strings.TrimSpace(ctx.PersonalChatUsername); s != "" {
+			out = append(out, s)
+		}
+	}
+	if s := strings.TrimSpace(ctx.BusinessIntro); s != "" {
+		out = append(out, s)
+	}
+	return out
 }
 
 // TriggerResult contains the outcome of evaluating a Trigger.

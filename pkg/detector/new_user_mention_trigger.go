@@ -39,29 +39,7 @@ func (t *NewUserMentionTrigger) IsEnabled() bool {
 }
 
 func (t *NewUserMentionTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, error) {
-	if !t.IsEnabled() || ctx == nil || ctx.User == nil {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Exempt admins and whitelisted users (reputation >= 100)
-	if ctx.User.IsAdmin || ctx.User.Reputation >= 100 {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	maxRep := t.cfg.MaxReputation
-	if maxRep <= 0 {
-		maxRep = 5
-	}
-	if ctx.User.Reputation > maxRep {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	maxPosts := t.cfg.MaxUserPosts
-	if maxPosts <= 0 {
-		maxPosts = 5
-	}
-	isNewUser := ctx.IsNewUser || (ctx.UserMessageCount <= maxPosts)
-	if !isNewUser {
+	if !t.IsEnabled() || !MatchesLowRepCohort(ctx, t.cfg.MaxReputation, t.cfg.MaxUserPosts, true) {
 		return &TriggerResult{Triggered: false}, nil
 	}
 

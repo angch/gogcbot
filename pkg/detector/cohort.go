@@ -7,15 +7,13 @@ type CohortConfig struct {
 	MaxUserPosts  int   `mapstructure:"max_user_posts" yaml:"max_user_posts"`
 }
 
-// MatchesCohort evaluates whether the context belongs to the target new high-ID low-reputation cohort.
-// It returns false if the user is nil, an admin, has reputation >= 100 (whitelisted),
-// has reputation exceeding maxReputation, is an established user exceeding maxUserPosts,
-// or has a user ID below minHighUserID.
-func MatchesCohort(ctx *TriggerContext, minHighUserID int64, maxReputation, maxUserPosts int) bool {
+// MatchesLowRepCohort checks whether ctx belongs to a non-admin, non-whitelisted (<100 rep)
+// user with reputation <= maxReputation (default 5). If checkPosts is true, it also requires
+// IsNewUser or UserMessageCount <= maxUserPosts (default 5 if <= 0).
+func MatchesLowRepCohort(ctx *TriggerContext, maxReputation, maxUserPosts int, checkPosts bool) bool {
 	if ctx == nil || ctx.User == nil {
 		return false
 	}
-	// Whitelist: Admins and high reputation users (>= 100) are exempt
 	if ctx.User.IsAdmin || ctx.User.Reputation >= 100 {
 		return false
 	}
@@ -28,12 +26,25 @@ func MatchesCohort(ctx *TriggerContext, minHighUserID int64, maxReputation, maxU
 		return false
 	}
 
-	maxPosts := maxUserPosts
-	if maxPosts <= 0 {
-		maxPosts = 5
+	if checkPosts {
+		maxPosts := maxUserPosts
+		if maxPosts <= 0 {
+			maxPosts = 5
+		}
+		if !ctx.IsNewUser && ctx.UserMessageCount > maxPosts {
+			return false
+		}
 	}
-	isNewUser := ctx.IsNewUser || (ctx.UserMessageCount <= maxPosts)
-	if !isNewUser {
+
+	return true
+}
+
+// MatchesCohort evaluates whether the context belongs to the target new high-ID low-reputation cohort.
+// It returns false if the user is nil, an admin, has reputation >= 100 (whitelisted),
+// has reputation exceeding maxReputation, is an established user exceeding maxUserPosts,
+// or has a user ID below minHighUserID.
+func MatchesCohort(ctx *TriggerContext, minHighUserID int64, maxReputation, maxUserPosts int) bool {
+	if !MatchesLowRepCohort(ctx, maxReputation, maxUserPosts, true) {
 		return false
 	}
 
@@ -41,9 +52,5 @@ func MatchesCohort(ctx *TriggerContext, minHighUserID int64, maxReputation, maxU
 	if minHighID <= 0 {
 		minHighID = 1000000000
 	}
-	if ctx.User.UserID < minHighID && !ctx.User.IsBot {
-		return false
-	}
-
-	return true
+	return ctx.User.UserID >= minHighID || ctx.User.IsBot
 }

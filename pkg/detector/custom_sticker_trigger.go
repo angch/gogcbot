@@ -40,26 +40,7 @@ func (t *CustomStickerTrigger) IsEnabled() bool {
 }
 
 func (t *CustomStickerTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, error) {
-	if !t.IsEnabled() || ctx == nil || ctx.User == nil {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Whitelist: Admins and high reputation users (>= 100) are exempt
-	if ctx.User.IsAdmin || ctx.User.Reputation >= 100 {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Reputation check: only low reputation users are evaluated
-	maxRep := t.cfg.MaxReputation
-	if maxRep <= 0 {
-		maxRep = 5
-	}
-	if ctx.User.Reputation > maxRep {
-		return &TriggerResult{Triggered: false}, nil
-	}
-
-	// Optional post count check
-	if t.cfg.MaxUserPosts > 0 && ctx.UserMessageCount > t.cfg.MaxUserPosts {
+	if !t.IsEnabled() || !MatchesLowRepCohort(ctx, t.cfg.MaxReputation, t.cfg.MaxUserPosts, t.cfg.MaxUserPosts > 0) {
 		return &TriggerResult{Triggered: false}, nil
 	}
 
@@ -76,6 +57,10 @@ func (t *CustomStickerTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, er
 	reasonDesc := "custom sticker"
 	if stickerDesc != "" {
 		reasonDesc = fmt.Sprintf("custom sticker (%s)", stickerDesc)
+	}
+	maxRep := t.cfg.MaxReputation
+	if maxRep <= 0 {
+		maxRep = 5
 	}
 	reason := fmt.Sprintf("Detection trigger (custom_sticker): Low reputation user (rep=%d <= %d) posted %s",
 		ctx.User.Reputation, maxRep, reasonDesc)
