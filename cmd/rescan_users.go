@@ -16,12 +16,14 @@ import (
 )
 
 var (
-	rescanMaxRep  int
-	rescanHours   int
-	rescanForce   bool
-	rescanDryRun  bool
-	rescanLive    bool
-	rescanDelayMs int
+	rescanMaxRep     int
+	rescanHours      int
+	rescanForce      bool
+	rescanDryRun     bool
+	rescanLive       bool
+	rescanDelayMs    int
+	rescanCachedOnly bool
+	rescanLimit      int
 )
 
 var rescanUsersCmd = &cobra.Command{
@@ -115,6 +117,8 @@ new_user_spam_bio) and shows possible actions (dry-run by default). Use --live t
 			Force:         rescanForce,
 			Delay:         delay,
 			DryRun:        isDryRun,
+			CachedOnly:    rescanCachedOnly,
+			Limit:         rescanLimit,
 		}
 
 		fmt.Fprintln(out, "🚀 Starting low-reputation user rescan...")
@@ -198,5 +202,7 @@ func init() {
 	rescanUsersCmd.Flags().BoolVar(&rescanDryRun, "dry-run", true, "Simulate rescan and evaluate rules without issuing bans (default true)")
 	rescanUsersCmd.Flags().BoolVar(&rescanLive, "live", false, "Execute live bans and actions for matching users (disables dry-run)")
 	rescanUsersCmd.Flags().IntVar(&rescanDelayMs, "delay-ms", 100, "Delay in milliseconds between Telegram API requests")
+	rescanUsersCmd.Flags().BoolVar(&rescanCachedOnly, "cached", false, "Evaluate cached DB profiles only without hitting Telegram API")
+	rescanUsersCmd.Flags().IntVar(&rescanLimit, "limit", 0, "Maximum number of candidate users to rescan (0 = unlimited)")
 	rootCmd.AddCommand(rescanUsersCmd)
 }

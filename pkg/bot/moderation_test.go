@@ -2529,6 +2529,26 @@ func TestFormatUserTriggerAlertSnippet(t *testing.T) {
 	if !strings.Contains(snippet, "[Business Intro]: Open 24/7") {
 		t.Errorf("missing intro in snippet: %s", snippet)
 	}
+
+	// Verify statistical_profile includes safely encoded JSON profile without backticks
+	statUser := &db.User{
+		UserID:       9000000002,
+		FirstName:    "Test```inject",
+		LanguageCode: "en",
+		Reputation:   0,
+	}
+	statProf := &db.UserProfile{
+		Bio:        "line1\nline2 ```code```",
+		HasPhoto:   true,
+		PhotoCount: 1,
+	}
+	statSnippet := FormatUserTriggerAlertSnippet("statistical_profile", statUser, statProf)
+	if strings.Contains(statSnippet, "`") {
+		t.Errorf("statistical_profile snippet must not contain raw backticks: %s", statSnippet)
+	}
+	if !strings.Contains(statSnippet, "[Profile]: {") || !strings.Contains(statSnippet, `"has_photo":true`) {
+		t.Errorf("expected safely encoded [Profile] JSON in statistical_profile snippet, got: %s", statSnippet)
+	}
 }
 
 func TestBot_ValidateRulesAgainstHighRepUsers(t *testing.T) {

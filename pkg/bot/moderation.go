@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -804,7 +805,7 @@ func (b *Bot) EvaluateProfileRiskFallback(tCtx *detector.TriggerContext, profile
 		return nil, nil
 	}
 
-	if b.cfg.Detector.ProfileRisk.FetchPhoto && tCtx.PhotoAnalysis == nil && profile != nil && (profile.PhotoFileID != "" || profile.PhotoSmallFileID != "") {
+	if b.cfg.Detector.ProfileRisk.FetchPhoto && tCtx.PhotoAnalysis == nil && profile != nil && (profile.PhotoFileID != "" || profile.PhotoSmallFileID != "") && trig.NeedsPhotoAnalysis(tCtx) {
 		if photoBytes, err := b.DownloadProfilePhoto(profile); err != nil {
 			log.Printf("[Profile Risk] Could not download profile photo for user %d: %v", profile.UserID, err)
 		} else {
@@ -854,34 +855,100 @@ func (b *Bot) DeleteShieldyMessagesForUser(chatID int64, userID int64, username 
 	}
 }
 
-// FormatUserTriggerAlertSnippet constructs a descriptive markdown snippet for trigger ban alerts.
+// FormatUserTriggerAlertSnippet constructs a descriptive snippet for trigger alerts
+// and moderation review, sanitizing code-block delimiters and including a safely
+// encoded JSON profile summary for statistical_profile detections.
 func FormatUserTriggerAlertSnippet(triggerID string, user *db.User, profile *db.UserProfile) string {
 	var parts []string
 	if triggerID != "" {
-		parts = append(parts, fmt.Sprintf("[Trigger]: %s", triggerID))
+		parts = append(parts, fmt.Sprintf("[Trigger]: %s", sanitizeCodeBlockText(triggerID)))
 	}
 	if user != nil {
 		displayName := user.DisplayName()
 		if displayName == "" {
 			displayName = fmt.Sprintf("User %d", user.UserID)
 		}
-		parts = append(parts, fmt.Sprintf("[Name]: %s", displayName))
+		parts = append(parts, fmt.Sprintf("[Name]: %s", sanitizeCodeBlockText(displayName)))
 		if user.Username != "" {
-			parts = append(parts, fmt.Sprintf("[Username]: @%s", user.Username))
+			parts = append(parts, fmt.Sprintf("[Username]: @%s", sanitizeCodeBlockText(user.Username)))
 		}
 	}
 	if profile != nil {
 		if profile.Bio != "" {
-			parts = append(parts, fmt.Sprintf("[Bio]: %s", profile.Bio))
+			parts = append(parts, fmt.Sprintf("[Bio]: %s", sanitizeCodeBlockText(profile.Bio)))
 		}
 		if profile.PersonalChatTitle != "" || profile.PersonalChatUsername != "" {
-			parts = append(parts, fmt.Sprintf("[Personal Channel]: %s (@%s)", profile.PersonalChatTitle, profile.PersonalChatUsername))
+			parts = append(parts, fmt.Sprintf("[Personal Channel]: %s (@%s)",
+				sanitizeCodeBlockText(profile.PersonalChatTitle),
+				sanitizeCodeBlockText(profile.PersonalChatUsername)))
 		}
 		if profile.BusinessIntro != "" {
-			parts = append(parts, fmt.Sprintf("[Business Intro]: %s", profile.BusinessIntro))
+			parts = append(parts, fmt.Sprintf("[Business Intro]: %s", sanitizeCodeBlockText(profile.BusinessIntro)))
+		}
+	}
+	if triggerID == "statistical_profile" {
+		if encoded := encodeSafeProfileJSON(user, profile); encoded != "" {
+			parts = append(parts, fmt.Sprintf("[Profile]: %s", encoded))
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// sanitizeCodeBlockText prevents user-controlled strings from breaking out of
+// Telegram Markdown ``` code blocks or injecting control characters.
+func sanitizeCodeBlockText(s string) string {
+	s = strings.ReplaceAll(s, "`", "'")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			b.WriteRune(' ')
+		} else if r < 0x20 || r == 0x7f {
+			continue
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func encodeSafeProfileJSON(user *db.User, profile *db.UserProfile) string {
+	payload := map[string]any{}
+	if user != nil {
+		payload["user_id"] = user.UserID
+		payload["username"] = user.Username
+		payload["name"] = user.DisplayName()
+		payload["lang"] = user.LanguageCode
+		payload["premium"] = user.IsPremium
+		payload["rep"] = user.Reputation
+	}
+	if profile != nil {
+		if profile.Bio != "" {
+			payload["bio"] = profile.Bio
+		}
+		if profile.LanguageCode != "" {
+			payload["lang"] = profile.LanguageCode
+		}
+		if profile.IsPremium {
+			payload["premium"] = true
+		}
+		payload["has_photo"] = profile.HasPhoto
+		payload["photo_count"] = profile.PhotoCount
+		if profile.PersonalChatTitle != "" {
+			payload["channel_title"] = profile.PersonalChatTitle
+		}
+		if profile.PersonalChatUsername != "" {
+			payload["channel_username"] = profile.PersonalChatUsername
+		}
+		if profile.BusinessIntro != "" {
+			payload["business_intro"] = profile.BusinessIntro
+		}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return sanitizeCodeBlockText(string(raw))
 }
 
 // RescanMatch records details of a rule match detected during a rescan.
@@ -901,6 +968,8 @@ type RescanOptions struct {
 	Force         bool          `json:"force"`
 	Delay         time.Duration `json:"delay"`
 	DryRun        bool          `json:"dry_run"`
+	CachedOnly    bool          `json:"cached_only"`
+	Limit         int           `json:"limit"`
 }
 
 // RescanResult contains summary metrics of a rescan run.
@@ -975,10 +1044,21 @@ func (b *Bot) RescanLowRepUsers(ctx context.Context, opts RescanOptions, progres
 		delay = 100 * time.Millisecond
 	}
 
-	users, err := b.db.GetLowRepUsersForRescan(maxRep, cutoff, 0)
+	users, err := b.db.GetLowRepUsersForRescan(maxRep, cutoff, opts.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query users for rescan: %w", err)
 	}
+
+	// Deduplicate candidate users by UserID while preserving order.
+	deduped := make([]db.User, 0, len(users))
+	seenUID := make(map[int64]bool, len(users))
+	for _, u := range users {
+		if !seenUID[u.UserID] {
+			seenUID[u.UserID] = true
+			deduped = append(deduped, u)
+		}
+	}
+	users = deduped
 
 	res := &RescanResult{
 		TotalCandidates: len(users),
@@ -993,14 +1073,20 @@ func (b *Bot) RescanLowRepUsers(ctx context.Context, opts RescanOptions, progres
 
 		userCopy := u
 
-		// 1. Fetch fresh profile from Telegram API (updates user_profiles table)
-		profile, errFetch := b.FetchUserProfile(userCopy.UserID)
-		if errFetch != nil && profile == nil {
-			res.ErrorCount++
-			if progressCb != nil {
-				progressCb(i+1, len(users), &userCopy, nil, "", "", errFetch)
+		var profile *db.UserProfile
+		var errFetch error
+		if opts.CachedOnly {
+			profile, errFetch = b.db.GetUserProfile(userCopy.UserID)
+		} else {
+			// 1. Fetch fresh profile from Telegram API (updates user_profiles table)
+			profile, errFetch = b.FetchUserProfile(userCopy.UserID)
+			if errFetch != nil && profile == nil {
+				res.ErrorCount++
+				if progressCb != nil {
+					progressCb(i+1, len(users), &userCopy, nil, "", "", errFetch)
+				}
+				continue
 			}
-			continue
 		}
 
 		res.ScannedCount++
@@ -1082,7 +1168,7 @@ func (b *Bot) RescanLowRepUsers(ctx context.Context, opts RescanOptions, progres
 			progressCb(i+1, len(users), &userCopy, profile, triggeredRule, reason, nil)
 		}
 
-		if i < len(users)-1 {
+		if !opts.CachedOnly && i < len(users)-1 {
 			select {
 			case <-ctx.Done():
 				return res, ctx.Err()
