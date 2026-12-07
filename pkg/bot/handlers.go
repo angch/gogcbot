@@ -79,6 +79,7 @@ func (b *Bot) handleChatMemberUpdate(cmu *tgbotapi.ChatMemberUpdated) {
 	}
 	userID := cmu.NewChatMember.User.ID
 	chatID := cmu.Chat.ID
+	b.invalidateAdminCache(chatID, userID)
 
 	if cmu.Chat.IsGroup() || cmu.Chat.IsSuperGroup() || cmu.Chat.IsChannel() {
 		_ = b.db.SaveGroup(cmu.Chat.ID, cmu.Chat.Title, cmu.Chat.Type)
@@ -412,71 +413,59 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 			user.LanguageCode = msg.From.LanguageCode
 		}
 
-		userBio := ""
-		hasPrivateForwards := false
-		personalChatTitle := ""
-		personalChatUsername := ""
-		businessIntro := ""
-		hasPhoto := false
-		photoCount := 0
-
+		var cachedProf *db.UserProfile
 		if prof, err := b.db.GetUserProfile(user.UserID); err == nil && prof != nil {
-			userBio = prof.Bio
-			hasPrivateForwards = prof.HasPrivateForwards
-			personalChatTitle = prof.PersonalChatTitle
-			personalChatUsername = prof.PersonalChatUsername
-			businessIntro = prof.BusinessIntro
-			hasPhoto = prof.HasPhoto
-			photoCount = prof.PhotoCount
-		} else if isNewUser || userMsgCount <= 1 {
-			if prof, err := b.FetchUserProfile(user.UserID); err == nil && prof != nil {
-				userBio = prof.Bio
-				hasPrivateForwards = prof.HasPrivateForwards
-				personalChatTitle = prof.PersonalChatTitle
-				personalChatUsername = prof.PersonalChatUsername
-				businessIntro = prof.BusinessIntro
-				hasPhoto = prof.HasPhoto
-				photoCount = prof.PhotoCount
-			}
+			cachedProf = prof
 		}
-
-		isSec, isMember, pNames := b.CheckSecondaryGroupAndPrimaryMembership(chat.ID, user.UserID)
-		mentionedEntities := b.ExtractMentionedEntities(msg, text, chat.ID)
 
 		tCtx := &detector.TriggerContext{
-			Message:                dbMsg,
-			RawMessage:             msg,
-			Text:                   text,
-			User:                   user,
-			UserBio:                userBio,
-			LanguageCode:           msg.From.LanguageCode,
-			IsPremium:              user.IsPremium,
-			HasPrivateForwards:     hasPrivateForwards,
-			PersonalChatTitle:      personalChatTitle,
-			PersonalChatUsername:   personalChatUsername,
-			BusinessIntro:          businessIntro,
-			HasPhoto:               hasPhoto,
-			PhotoCount:             photoCount,
-			IsNewUser:              isNewUser,
-			UserMessageCount:       userMsgCount,
-			ChatID:                 chat.ID,
-			GroupTitle:             chat.Title,
-			HasVerifiedNotBot:      hasVerified,
-			IsSecondaryGroup:       isSec,
-			IsMemberOfPrimaryGroup: isMember,
-			PrimaryGroupNames:      pNames,
-			MentionedEntities:      mentionedEntities,
+			Message:          dbMsg,
+			RawMessage:       msg,
+			Text:             text,
+			User:             user,
+			LanguageCode:     msg.From.LanguageCode,
+			IsPremium:        user.IsPremium,
+			IsNewUser:        isNewUser,
+			UserMessageCount: userMsgCount,
+			ChatID:           chat.ID,
+			GroupTitle:       chat.Title,
+			HasVerifiedNotBot: hasVerified,
 		}
+		applyProfileToTriggerCtx := func(p *db.UserProfile) {
+			if p == nil {
+				return
+			}
+			tCtx.UserBio = p.Bio
+			tCtx.HasPrivateForwards = p.HasPrivateForwards
+			tCtx.PersonalChatTitle = p.PersonalChatTitle
+			tCtx.PersonalChatUsername = p.PersonalChatUsername
+			tCtx.BusinessIntro = p.BusinessIntro
+			tCtx.HasPhoto = p.HasPhoto
+			tCtx.PhotoCount = p.PhotoCount
+		}
+		applyProfileToTriggerCtx(cachedProf)
 
 		if b.Detector() != nil {
 			detectStart := time.Now()
+			// Fast-path: evaluate zero-API triggers (CJK, Russian, custom_sticker, red_packet, cached bio) first.
 			results, err := b.Detector().Evaluate(tCtx)
 			if err == nil && len(results) == 0 {
-				var cachedProf *db.UserProfile
-				if p, pErr := b.db.GetUserProfile(user.UserID); pErr == nil && p != nil {
-					cachedProf = p
+				if cachedProf == nil && (isNewUser || userMsgCount <= 1) {
+					if prof, pErr := b.FetchUserProfile(user.UserID); pErr == nil && prof != nil {
+						cachedProf = prof
+						applyProfileToTriggerCtx(cachedProf)
+					}
 				}
-				results, err = b.EvaluateProfileRiskFallback(tCtx, cachedProf)
+				isSec, isMember, pNames := b.CheckSecondaryGroupAndPrimaryMembership(chat.ID, user.UserID)
+				tCtx.IsSecondaryGroup = isSec
+				tCtx.IsMemberOfPrimaryGroup = isMember
+				tCtx.PrimaryGroupNames = pNames
+				tCtx.MentionedEntities = b.ExtractMentionedEntities(msg, text, chat.ID)
+
+				results, err = b.Detector().Evaluate(tCtx)
+				if err == nil && len(results) == 0 {
+					results, err = b.EvaluateProfileRiskFallback(tCtx, cachedProf)
+				}
 			}
 			detectMs := time.Since(detectStart).Milliseconds()
 			if err != nil {

@@ -1597,6 +1597,19 @@ func (b *Bot) IsUserAdminInChat(chatID int64, userID int64) bool {
 	if chatID == 0 || userID == 0 {
 		return false
 	}
+	useCache := b.mockChatMemberFunc == nil && b.api != nil
+	if useCache {
+		key := adminCacheKey{chatID: chatID, userID: userID}
+		b.adminCacheMu.RLock()
+		if b.adminCache != nil {
+			if ent, ok := b.adminCache[key]; ok && time.Now().Before(ent.expiresAt) {
+				b.adminCacheMu.RUnlock()
+				return ent.isAdmin
+			}
+		}
+		b.adminCacheMu.RUnlock()
+	}
+
 	cm, err := b.GetChatMember(tgbotapi.GetChatMemberConfig{
 		ChatConfigWithUser: tgbotapi.ChatConfigWithUser{
 			ChatID: chatID,
@@ -1606,7 +1619,27 @@ func (b *Bot) IsUserAdminInChat(chatID int64, userID int64) bool {
 	if err != nil {
 		return false
 	}
-	return cm.Status == "administrator" || cm.Status == "creator"
+	isAdmin := cm.Status == "administrator" || cm.Status == "creator"
+	if useCache {
+		b.adminCacheMu.Lock()
+		if b.adminCache == nil {
+			b.adminCache = make(map[adminCacheKey]adminCacheEntry)
+		}
+		b.adminCache[adminCacheKey{chatID: chatID, userID: userID}] = adminCacheEntry{
+			isAdmin:   isAdmin,
+			expiresAt: time.Now().Add(5 * time.Minute),
+		}
+		b.adminCacheMu.Unlock()
+	}
+	return isAdmin
+}
+
+func (b *Bot) invalidateAdminCache(chatID, userID int64) {
+	b.adminCacheMu.Lock()
+	if b.adminCache != nil {
+		delete(b.adminCache, adminCacheKey{chatID: chatID, userID: userID})
+	}
+	b.adminCacheMu.Unlock()
 }
 
 // IsUserInModGroup checks if a given user ID is a member, administrator, or creator in the configured Moderation Group.

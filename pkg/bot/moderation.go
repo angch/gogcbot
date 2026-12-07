@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/angch/gogcbot/pkg/db"
@@ -363,21 +364,30 @@ func (b *Bot) BanUserAcrossAllGroups(userID int64, currentChatID ...int64) error
 		// This also purges forwarded messages and the original messages they forwarded
 		b.DeleteRecentMessagesForUser(targetID, currentChatID...)
 
-		for cid := range chatIDs {
-			b.DeleteShieldyMessagesForUser(cid, targetID, "")
-			if err := b.BanUserInGroup(cid, targetID); err != nil {
-				log.Printf("[Bot] Failed to ban user/bot %d in chat %d: %v", targetID, cid, err)
-				errs = append(errs, fmt.Sprintf("chat %d (%v)", cid, err))
-			} else {
-				delay := time.Duration(b.cfg.Shieldy.RecheckDelayMinutes) * time.Minute
-				if delay <= 0 {
-					delay = 6 * time.Minute
-				}
-				b.ScheduleBanRecheck(cid, targetID, delay)
-			}
-		}
-
 		_ = b.db.SetUserBanned(targetID, true)
+		var banWg sync.WaitGroup
+		var errsMu sync.Mutex
+		delay := time.Duration(b.cfg.Shieldy.RecheckDelayMinutes) * time.Minute
+		if delay <= 0 {
+			delay = 6 * time.Minute
+		}
+		for cid := range chatIDs {
+			chatID := cid
+			banWg.Add(1)
+			go func() {
+				defer banWg.Done()
+				b.DeleteShieldyMessagesForUser(chatID, targetID, "")
+				if err := b.BanUserInGroup(chatID, targetID); err != nil {
+					log.Printf("[Bot] Failed to ban user/bot %d in chat %d: %v", targetID, chatID, err)
+					errsMu.Lock()
+					errs = append(errs, fmt.Sprintf("chat %d (%v)", chatID, err))
+					errsMu.Unlock()
+				} else {
+					b.ScheduleBanRecheck(chatID, targetID, delay)
+				}
+			}()
+		}
+		banWg.Wait()
 	}
 
 	if len(errs) > 0 {
@@ -689,48 +699,53 @@ func (b *Bot) ExecuteActions(chatID int64, user *db.User, msg *db.Message, actio
 		return
 	}
 	messageID := msg.MessageID
+	var strikeWg sync.WaitGroup
+	var repActions []detector.Action
 	for _, act := range actions {
 		switch act.Type {
 		case detector.ActionDeleteMessage:
-			if messageID > 0 {
-				log.Printf("[Bot Action] Deleting message %d in chat %d (reason: %s)", messageID, chatID, act.Reason)
-				if err := b.DeleteGroupMessage(chatID, messageID); err != nil {
-					log.Printf("[Bot Action Error] Failed to delete message %d in chat %d: %v", messageID, chatID, err)
+			strikeWg.Add(1)
+			go func(reason string) {
+				defer strikeWg.Done()
+				if messageID > 0 {
+					log.Printf("[Bot Action] Deleting message %d in chat %d (reason: %s)", messageID, chatID, reason)
+					if err := b.DeleteGroupMessage(chatID, messageID); err != nil {
+						log.Printf("[Bot Action Error] Failed to delete message %d in chat %d: %v", messageID, chatID, err)
+					}
 				}
-			}
-			if msg != nil && msg.ForwardFromMsgID > 0 {
-				origChat := msg.ForwardFromChatID
-				if origChat == 0 {
-					origChat = chatID
+				if msg.ForwardFromMsgID > 0 {
+					origChat := msg.ForwardFromChatID
+					if origChat == 0 {
+						origChat = chatID
+					}
+					if origChat < 0 {
+						log.Printf("[Bot Action] Deleting original message %d in chat %d that was forwarded", msg.ForwardFromMsgID, origChat)
+						_ = b.DeleteGroupMessage(origChat, msg.ForwardFromMsgID)
+					}
 				}
-				if origChat < 0 {
-					log.Printf("[Bot Action] Deleting original message %d in chat %d that was forwarded", msg.ForwardFromMsgID, origChat)
-					_ = b.DeleteGroupMessage(origChat, msg.ForwardFromMsgID)
-				}
-			}
+			}(act.Reason)
 
 		case detector.ActionBanUser:
-			log.Printf("[Bot Action] Banning user %d across groups (reason: %s)", user.UserID, act.Reason)
-			if err := b.BanUserAcrossAllGroups(user.UserID, chatID); err != nil {
-				log.Printf("[Bot Action Error] Failed to ban user %d across groups: %v", user.UserID, err)
-			}
-			b.PurgeUserCachedPhoto(user.UserID, "banned", act.Reason)
-			if err := b.SendTriggerBanAlert(chatID, user, msg, act.Reason); err != nil {
-				log.Printf("[Bot Action Error] Failed to send trigger ban alert: %v", err)
-			}
-			// If kick-ban is due to user profile (not message), delete any Shieldy captcha challenge message
-			if detector.IsProfileBanReason(act.Reason) || strings.HasPrefix(msg.Text, "[Trigger]:") {
-				b.DeleteShieldyMessagesForUser(chatID, user.UserID, user.Username)
-			}
+			userSnapshot := *user
+			strikeWg.Add(1)
+			go func(reason string, uCopy db.User) {
+				defer strikeWg.Done()
+				log.Printf("[Bot Action] Banning user %d across groups (reason: %s)", uCopy.UserID, reason)
+				if err := b.BanUserAcrossAllGroups(uCopy.UserID, chatID); err != nil {
+					log.Printf("[Bot Action Error] Failed to ban user %d across groups: %v", uCopy.UserID, err)
+				}
+				b.PurgeUserCachedPhoto(uCopy.UserID, "banned", reason)
+				if err := b.SendTriggerBanAlert(chatID, &uCopy, msg, reason); err != nil {
+					log.Printf("[Bot Action Error] Failed to send trigger ban alert: %v", err)
+				}
+				// If kick-ban is due to user profile (not message), delete any Shieldy captcha challenge message
+				if detector.IsProfileBanReason(reason) || strings.HasPrefix(msg.Text, "[Trigger]:") {
+					b.DeleteShieldyMessagesForUser(chatID, uCopy.UserID, uCopy.Username)
+				}
+			}(act.Reason, userSnapshot)
 
 		case detector.ActionAdjustReputation:
-			log.Printf("[Bot Action] Adjusting reputation for user %d by %d (reason: %s)", user.UserID, act.RepDelta, act.Reason)
-			newRep, err := b.db.AdjustReputation(user.UserID, act.RepDelta, act.Reason, 0)
-			if err != nil {
-				log.Printf("[Bot Action Error] Failed to adjust reputation for user %d: %v", user.UserID, err)
-			} else {
-				user.Reputation = newRep
-			}
+			repActions = append(repActions, act)
 
 		case detector.ActionFlagMessage:
 			if messageID > 0 {
@@ -756,6 +771,16 @@ func (b *Bot) ExecuteActions(chatID int64, user *db.User, msg *db.Message, actio
 				}
 				_ = b.SendModAlert(flag, msg, user, groupTitle)
 			}
+		}
+	}
+	strikeWg.Wait()
+	for _, act := range repActions {
+		log.Printf("[Bot Action] Adjusting reputation for user %d by %d (reason: %s)", user.UserID, act.RepDelta, act.Reason)
+		newRep, err := b.db.AdjustReputation(user.UserID, act.RepDelta, act.Reason, 0)
+		if err != nil {
+			log.Printf("[Bot Action Error] Failed to adjust reputation for user %d: %v", user.UserID, err)
+		} else {
+			user.Reputation = newRep
 		}
 	}
 }

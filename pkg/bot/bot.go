@@ -34,8 +34,20 @@ type Bot struct {
 	mockSendFunc         func(c tgbotapi.Chattable) (tgbotapi.Message, error)
 	mockRequestFunc      func(c tgbotapi.Chattable) (*tgbotapi.APIResponse, error)
 	mockDownloadFileFunc func(fileID string) ([]byte, error)
-	banCheckMu         sync.Mutex
-	isBanCheckRunning  bool
+	banCheckMu           sync.Mutex
+	isBanCheckRunning    bool
+	adminCacheMu         sync.RWMutex
+	adminCache           map[adminCacheKey]adminCacheEntry
+}
+
+type adminCacheKey struct {
+	chatID int64
+	userID int64
+}
+
+type adminCacheEntry struct {
+	isAdmin   bool
+	expiresAt time.Time
 }
 
 var (
@@ -566,8 +578,30 @@ func (b *Bot) FetchUserProfile(userID int64) (*db.UserProfile, error) {
 		FetchedAt: time.Now(),
 	}
 
-	// 1. Fetch Chat Info (using getChat on the user's private chat ID to retrieve ChatFullInfo)
-	fullInfo, rawJSON, errChat := b.GetChatFullInfo(userID)
+	// 1 & 2. Fetch ChatFullInfo and UserProfilePhotos concurrently
+	var (
+		fullInfo  *TelegramChatFullInfo
+		rawJSON   string
+		errChat   error
+		photos    tgbotapi.UserProfilePhotos
+		errPhotos error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		fullInfo, rawJSON, errChat = b.GetChatFullInfo(userID)
+	}()
+	go func() {
+		defer wg.Done()
+		photos, errPhotos = b.GetUserProfilePhotos(tgbotapi.UserProfilePhotosConfig{
+			UserID: userID,
+			Offset: 0,
+			Limit:  1,
+		})
+	}()
+	wg.Wait()
+
 	if errChat == nil && fullInfo != nil {
 		profile.Username = fullInfo.Username
 		profile.FirstName = fullInfo.FirstName
@@ -608,12 +642,6 @@ func (b *Bot) FetchUserProfile(userID int64) (*db.UserProfile, error) {
 		log.Printf("[Bot] Warning: GetChatFullInfo failed for user %d: %v", userID, errChat)
 	}
 
-	// 2. Fetch User Profile Photos (for full photo count & highest resolution file_id)
-	photos, errPhotos := b.GetUserProfilePhotos(tgbotapi.UserProfilePhotosConfig{
-		UserID: userID,
-		Offset: 0,
-		Limit:  1,
-	})
 	if errPhotos == nil {
 		profile.PhotoCount = photos.TotalCount
 		if photos.TotalCount > 0 && len(photos.Photos) > 0 && len(photos.Photos[0]) > 0 {
