@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/angch/gogcbot/pkg/db"
 	"github.com/angch/gogcbot/pkg/detector"
@@ -419,16 +420,16 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		}
 
 		tCtx := &detector.TriggerContext{
-			Message:          dbMsg,
-			RawMessage:       msg,
-			Text:             text,
-			User:             user,
-			LanguageCode:     msg.From.LanguageCode,
-			IsPremium:        user.IsPremium,
-			IsNewUser:        isNewUser,
-			UserMessageCount: userMsgCount,
-			ChatID:           chat.ID,
-			GroupTitle:       chat.Title,
+			Message:           dbMsg,
+			RawMessage:        msg,
+			Text:              text,
+			User:              user,
+			LanguageCode:      msg.From.LanguageCode,
+			IsPremium:         user.IsPremium,
+			IsNewUser:         isNewUser,
+			UserMessageCount:  userMsgCount,
+			ChatID:            chat.ID,
+			GroupTitle:        chat.Title,
 			HasVerifiedNotBot: hasVerified,
 		}
 		applyProfileToTriggerCtx := func(p *db.UserProfile) {
@@ -991,12 +992,13 @@ func (b *Bot) ExtractTargetUserFromShieldyMessage(msg *tgbotapi.Message) (target
 			targetUsername = ent.User.UserName
 			return targetUserID, targetUsername
 		}
-		if ent.Type == "mention" && len(msg.Text) >= ent.Offset+ent.Length {
-			mentionText := msg.Text[ent.Offset : ent.Offset+ent.Length]
-			targetUsername = strings.TrimPrefix(mentionText, "@")
-			if u, err := b.db.GetUserByUsername(targetUsername); err == nil && u != nil {
-				targetUserID = u.UserID
-				return targetUserID, targetUsername
+		if ent.Type == "mention" {
+			if mentionText, ok := extractUTF16EntityText(msg.Text, ent.Offset, ent.Length); ok {
+				targetUsername = strings.TrimPrefix(mentionText, "@")
+				if u, err := b.db.GetUserByUsername(targetUsername); err == nil && u != nil {
+					targetUserID = u.UserID
+					return targetUserID, targetUsername
+				}
 			}
 		}
 	}
@@ -1069,9 +1071,7 @@ func (b *Bot) ExtractMentionedEntities(msg *tgbotapi.Message, text string, chatI
 	for _, entities := range [][]tgbotapi.MessageEntity{msg.Entities, msg.CaptionEntities} {
 		for _, e := range entities {
 			if e.Type == "mention" {
-				runes := []rune(text)
-				if e.Offset >= 0 && e.Offset+e.Length <= len(runes) {
-					mentionStr := string(runes[e.Offset : e.Offset+e.Length])
+				if mentionStr, ok := extractUTF16EntityText(text, e.Offset, e.Length); ok {
 					addUsername(mentionStr, false, 0)
 				}
 			} else if e.Type == "text_mention" && e.User != nil {
@@ -1331,4 +1331,15 @@ func extractStickerInfo(s *tgbotapi.Sticker) *db.StickerInfo {
 		FileSize:     s.FileSize,
 		IsAnimated:   s.IsAnimated,
 	}
+}
+
+func extractUTF16EntityText(text string, offset, length int) (string, bool) {
+	if text == "" || offset < 0 || length <= 0 {
+		return "", false
+	}
+	encoded := utf16.Encode([]rune(text))
+	if offset+length > len(encoded) {
+		return "", false
+	}
+	return string(utf16.Decode(encoded[offset : offset+length])), true
 }

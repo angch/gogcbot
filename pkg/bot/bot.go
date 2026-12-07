@@ -21,15 +21,15 @@ import (
 
 // Bot wraps the Telegram Bot API client, database connection, retention cleaner, and configuration state.
 type Bot struct {
-	cfg                *config.Config
-	cfgPath            string
-	db                 *db.DB
-	api                *tgbotapi.BotAPI
-	cleaner            *cleaner.RetentionCleaner
-	detector           *detector.Detector
-	botUser            tgbotapi.User
-	mu                 sync.RWMutex
-	stopChan           chan struct{}
+	cfg                  *config.Config
+	cfgPath              string
+	db                   *db.DB
+	api                  *tgbotapi.BotAPI
+	cleaner              *cleaner.RetentionCleaner
+	detector             *detector.Detector
+	botUser              tgbotapi.User
+	mu                   sync.RWMutex
+	stopChan             chan struct{}
 	mockChatMemberFunc   func(config tgbotapi.GetChatMemberConfig) (tgbotapi.ChatMember, error)
 	mockSendFunc         func(c tgbotapi.Chattable) (tgbotapi.Message, error)
 	mockRequestFunc      func(c tgbotapi.Chattable) (*tgbotapi.APIResponse, error)
@@ -462,18 +462,18 @@ func (b *Bot) GetChat(config tgbotapi.ChatInfoConfig) (tgbotapi.Chat, error) {
 
 // TelegramChatFullInfo represents the Telegram Bot API 7.0+ ChatFullInfo response object.
 type TelegramChatFullInfo struct {
-	ID                 int64  `json:"id"`
-	Type               string `json:"type"`
-	Title              string `json:"title,omitempty"`
-	Username           string `json:"username,omitempty"`
-	FirstName          string `json:"first_name,omitempty"`
-	LastName           string `json:"last_name,omitempty"`
+	ID                       int64  `json:"id"`
+	Type                     string `json:"type"`
+	Title                    string `json:"title,omitempty"`
+	Username                 string `json:"username,omitempty"`
+	FirstName                string `json:"first_name,omitempty"`
+	LastName                 string `json:"last_name,omitempty"`
 	Bio                      string `json:"bio,omitempty"`
 	Description              string `json:"description,omitempty"`
 	HasPrivateForwards       bool   `json:"has_private_forwards,omitempty"`
 	IsPremium                bool   `json:"is_premium,omitempty"`
 	EmojiStatusCustomEmojiID string `json:"emoji_status_custom_emoji_id,omitempty"`
-	PersonalChat       *struct {
+	PersonalChat             *struct {
 		ID       int64  `json:"id"`
 		Title    string `json:"title"`
 		Username string `json:"username"`

@@ -201,15 +201,30 @@ func shannonEntropy(s string) float64 {
 	if s == "" {
 		return 0
 	}
-	counts := make(map[rune]int)
+	var asciiCounts [128]int
+	var extraCounts map[rune]int
 	totalRun := 0
 	for _, r := range s {
-		counts[r]++
+		if r < 128 {
+			asciiCounts[r]++
+		} else {
+			if extraCounts == nil {
+				extraCounts = make(map[rune]int)
+			}
+			extraCounts[r]++
+		}
 		totalRun++
 	}
 	h := 0.0
-	for _, c := range counts {
-		p := float64(c) / float64(totalRun)
+	invTotal := 1.0 / float64(totalRun)
+	for _, c := range asciiCounts {
+		if c > 0 {
+			p := float64(c) * invTotal
+			h -= p * math.Log2(p)
+		}
+	}
+	for _, c := range extraCounts {
+		p := float64(c) * invTotal
 		h -= p * math.Log2(p)
 	}
 	return h

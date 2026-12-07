@@ -14,14 +14,14 @@ import (
 
 // Config represents the top-level application configuration structure.
 type Config struct {
-	TelegramToken     string           `mapstructure:"telegram_token" yaml:"telegram_token"`
-	SuperAdminID      int64            `mapstructure:"super_admin_id" yaml:"super_admin_id"`
-	ModerationGroupID int64            `mapstructure:"moderation_group_id" yaml:"moderation_group_id"`
-	DBPath            string           `mapstructure:"db_path" yaml:"db_path"`
-	LogLevel          string           `mapstructure:"log_level" yaml:"log_level"`
-	AutoFlag          AutoFlagConfig   `mapstructure:"auto_flag" yaml:"auto_flag"`
-	Reputation        ReputationConfig `mapstructure:"reputation" yaml:"reputation"`
-	Detector          DetectorConfig   `mapstructure:"detector" yaml:"detector"`
+	TelegramToken     string              `mapstructure:"telegram_token" yaml:"telegram_token"`
+	SuperAdminID      int64               `mapstructure:"super_admin_id" yaml:"super_admin_id"`
+	ModerationGroupID int64               `mapstructure:"moderation_group_id" yaml:"moderation_group_id"`
+	DBPath            string              `mapstructure:"db_path" yaml:"db_path"`
+	LogLevel          string              `mapstructure:"log_level" yaml:"log_level"`
+	AutoFlag          AutoFlagConfig      `mapstructure:"auto_flag" yaml:"auto_flag"`
+	Reputation        ReputationConfig    `mapstructure:"reputation" yaml:"reputation"`
+	Detector          DetectorConfig      `mapstructure:"detector" yaml:"detector"`
 	Shieldy           ShieldyConfig       `mapstructure:"shieldy" yaml:"shieldy"`
 	SleeperRescan     SleeperRescanConfig `mapstructure:"sleeper_rescan" yaml:"sleeper_rescan,omitempty"`
 	PhotoCache        PhotoCacheConfig    `mapstructure:"photo_cache" yaml:"photo_cache,omitempty"`
@@ -59,19 +59,19 @@ type ShieldyConfig struct {
 
 // DetectorConfig defines settings for modular detection triggers.
 type DetectorConfig struct {
-	Enabled               bool                                  `mapstructure:"enabled" yaml:"enabled"`
-	NewUserCJK            detector.NewUserCJKTriggerConfig      `mapstructure:"new_user_cjk" yaml:"new_user_cjk"`
-	NewUserChinese        detector.NewUserCJKTriggerConfig      `mapstructure:"new_user_chinese" yaml:"new_user_chinese,omitempty"`
-	NewUserRussian        detector.NewUserRussianTriggerConfig  `mapstructure:"new_user_russian" yaml:"new_user_russian"`
-	NewUserCyrillic       detector.NewUserRussianTriggerConfig  `mapstructure:"new_user_cyrillic" yaml:"new_user_cyrillic,omitempty"`
-	NewUserSpamBio        detector.NewUserSpamBioTriggerConfig  `mapstructure:"new_user_spam_bio" yaml:"new_user_spam_bio"`
-	RedPacketName         detector.RedPacketNameTriggerConfig   `mapstructure:"red_packet_name" yaml:"red_packet_name"`
-	NewUserRedPacket      detector.RedPacketNameTriggerConfig   `mapstructure:"new_user_red_packet" yaml:"new_user_red_packet,omitempty"`
-	UsernameAnomaly       detector.UsernameAnomalyTriggerConfig `mapstructure:"username_anomaly" yaml:"username_anomaly,omitempty"`
-	ProfileNameKeywordBan detector.ProfileNameKeywordBanConfig  `mapstructure:"profile_name_keyword_ban" yaml:"profile_name_keyword_ban,omitempty"`
-	NonsenseBio           detector.NonsenseBioTriggerConfig     `mapstructure:"nonsense_bio" yaml:"nonsense_bio,omitempty"`
-	SecondaryGroup        detector.SecondaryGroupTriggerConfig  `mapstructure:"secondary_group" yaml:"secondary_group,omitempty"`
-	CustomSticker         detector.CustomStickerTriggerConfig   `mapstructure:"custom_sticker" yaml:"custom_sticker,omitempty"`
+	Enabled               bool                                     `mapstructure:"enabled" yaml:"enabled"`
+	NewUserCJK            detector.NewUserCJKTriggerConfig         `mapstructure:"new_user_cjk" yaml:"new_user_cjk"`
+	NewUserChinese        detector.NewUserCJKTriggerConfig         `mapstructure:"new_user_chinese" yaml:"new_user_chinese,omitempty"`
+	NewUserRussian        detector.NewUserRussianTriggerConfig     `mapstructure:"new_user_russian" yaml:"new_user_russian"`
+	NewUserCyrillic       detector.NewUserRussianTriggerConfig     `mapstructure:"new_user_cyrillic" yaml:"new_user_cyrillic,omitempty"`
+	NewUserSpamBio        detector.NewUserSpamBioTriggerConfig     `mapstructure:"new_user_spam_bio" yaml:"new_user_spam_bio"`
+	RedPacketName         detector.RedPacketNameTriggerConfig      `mapstructure:"red_packet_name" yaml:"red_packet_name"`
+	NewUserRedPacket      detector.RedPacketNameTriggerConfig      `mapstructure:"new_user_red_packet" yaml:"new_user_red_packet,omitempty"`
+	UsernameAnomaly       detector.UsernameAnomalyTriggerConfig    `mapstructure:"username_anomaly" yaml:"username_anomaly,omitempty"`
+	ProfileNameKeywordBan detector.ProfileNameKeywordBanConfig     `mapstructure:"profile_name_keyword_ban" yaml:"profile_name_keyword_ban,omitempty"`
+	NonsenseBio           detector.NonsenseBioTriggerConfig        `mapstructure:"nonsense_bio" yaml:"nonsense_bio,omitempty"`
+	SecondaryGroup        detector.SecondaryGroupTriggerConfig     `mapstructure:"secondary_group" yaml:"secondary_group,omitempty"`
+	CustomSticker         detector.CustomStickerTriggerConfig      `mapstructure:"custom_sticker" yaml:"custom_sticker,omitempty"`
 	NewUserMention        detector.NewUserMentionTriggerConfig     `mapstructure:"new_user_mention" yaml:"new_user_mention,omitempty"`
 	ProfileRisk           detector.ProfileRiskTriggerConfig        `mapstructure:"profile_risk" yaml:"profile_risk,omitempty"`
 	StatisticalProfile    detector.StatisticalProfileTriggerConfig `mapstructure:"statistical_profile" yaml:"statistical_profile,omitempty"`

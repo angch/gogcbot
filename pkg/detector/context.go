@@ -13,18 +13,18 @@ type TriggerContext struct {
 	RawMessage             *tgbotapi.Message
 	Text                   string
 	User                   *db.User
-	UserBio                string // Profile bio if available
-	LanguageCode           string // User client language tag (e.g., zh-hans, en)
-	IsPremium              bool   // Telegram Premium status
-	HasPrivateForwards     bool   // Restricted forward privacy setting
-	PersonalChatTitle      string // Linked personal channel title
-	PersonalChatUsername   string // Linked personal channel @username
-	BusinessIntro          string // Telegram business intro message/title
+	UserBio                string         // Profile bio if available
+	LanguageCode           string         // User client language tag (e.g., zh-hans, en)
+	IsPremium              bool           // Telegram Premium status
+	HasPrivateForwards     bool           // Restricted forward privacy setting
+	PersonalChatTitle      string         // Linked personal channel title
+	PersonalChatUsername   string         // Linked personal channel @username
+	BusinessIntro          string         // Telegram business intro message/title
 	HasPhoto               bool           // Whether user has profile avatar
 	PhotoCount             int            // Number of profile photos
 	PhotoAnalysis          *PhotoAnalysis // Optional visual analysis of downloaded profile photo
-	IsNewUser              bool   // True if user was newly created in DB for this message
-	UserMessageCount       int    // Total posts by user in DB
+	IsNewUser              bool           // True if user was newly created in DB for this message
+	UserMessageCount       int            // Total posts by user in DB
 	ChatID                 int64
 	GroupTitle             string
 	HasVerifiedNotBot      bool              // True if user verified with "I am not a bot"

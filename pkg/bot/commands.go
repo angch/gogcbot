@@ -1559,9 +1559,7 @@ func (b *Bot) resolveUserFromArgsOrReply(msg *tgbotapi.Message, args string) *db
 			}
 		}
 		if entity.Type == "mention" && msg.Text != "" {
-			runes := []rune(msg.Text)
-			if entity.Offset+entity.Length <= len(runes) {
-				mentionText := string(runes[entity.Offset : entity.Offset+entity.Length])
+			if mentionText, ok := extractUTF16EntityText(msg.Text, entity.Offset, entity.Length); ok {
 				u, err := b.db.GetUserByUsername(mentionText)
 				if err == nil {
 					return u

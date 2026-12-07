@@ -149,9 +149,8 @@ func HasRedPacketSuffix(fullName, firstName, lastName string) bool {
 func IsNameMostlyCJK(name string, minRatio float64, minCJKChars int) bool {
 	trimmed := strings.TrimSpace(name)
 	// Strip trailing red envelope emoji and trailing spaces
-	for strings.HasSuffix(trimmed, RedPacketEmoji) || (len(trimmed) > 0 && unicode.IsSpace(rune(trimmed[len(trimmed)-1]))) {
-		trimmed = strings.TrimSuffix(trimmed, RedPacketEmoji)
-		trimmed = strings.TrimSpace(trimmed)
+	for strings.HasSuffix(trimmed, RedPacketEmoji) {
+		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, RedPacketEmoji))
 	}
 
 	if trimmed == "" {

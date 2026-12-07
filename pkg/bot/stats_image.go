@@ -13,10 +13,10 @@ import (
 )
 
 var (
-	colBg      = color.RGBA{15, 23, 42, 255}   // #0F172A
-	colCard    = color.RGBA{30, 41, 59, 255}   // #1E293B
-	colBorder  = color.RGBA{51, 65, 85, 255}   // #334155
-	colGrid    = color.RGBA{41, 53, 72, 255}   // #293548
+	colBg      = color.RGBA{15, 23, 42, 255}    // #0F172A
+	colCard    = color.RGBA{30, 41, 59, 255}    // #1E293B
+	colBorder  = color.RGBA{51, 65, 85, 255}    // #334155
+	colGrid    = color.RGBA{41, 53, 72, 255}    // #293548
 	colText    = color.RGBA{241, 245, 249, 255} // #F1F5F9
 	colMuted   = color.RGBA{148, 163, 184, 255} // #94A3B8
 	colJoins   = color.RGBA{56, 189, 248, 255}  // #38BDF8
