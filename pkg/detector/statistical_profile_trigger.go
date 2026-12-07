@@ -11,6 +11,7 @@ import (
 // profile classifier that detects rotated/unseen spam wordings.
 type StatisticalProfileTriggerConfig struct {
 	Enabled       bool    `mapstructure:"enabled" yaml:"enabled"`
+	Mode          string  `mapstructure:"mode" yaml:"mode,omitempty"` // enforce (default), flag_only, shadow
 	MinHighUserID int64   `mapstructure:"min_high_user_id" yaml:"min_high_user_id"`
 	MaxReputation int     `mapstructure:"max_reputation" yaml:"max_reputation"`
 	MaxUserPosts  int     `mapstructure:"max_user_posts" yaml:"max_user_posts"`
@@ -31,33 +32,29 @@ type ProfileSample struct {
 	IsBad                bool
 }
 
-// StatisticalProfileModel is a balanced-prior Multinomial Naive Bayes classifier
-// over normalized character n-grams, ASCII word tokens, and structural profile signals.
+// StatisticalProfileModel is a DB-trained L2-regularized Logistic Regression
+// classifier over normalized character n-grams, ASCII word tokens, and structural/obfuscation signals.
 type StatisticalProfileModel struct {
-	badCounts  map[string]int
-	goodCounts map[string]int
-	totalBad   int
-	totalGood  int
-	vocab      map[string]bool
-	alpha      float64
+	weights   map[string]float64
+	bias      float64
+	vocab     map[string]bool
+	totalBad  int
+	totalGood int
 }
 
-// TrainStatisticalProfileModel trains a balanced-prior Naive Bayes classifier from
-// labeled good and bad profile samples. Returns nil if either class has 0 samples.
-func TrainStatisticalProfileModel(samples []ProfileSample, minDF int, alpha float64) *StatisticalProfileModel {
+// TrainStatisticalProfileModel trains a balanced L2-regularized Logistic Regression classifier
+// from labeled good and bad profile samples. Returns nil if either class has 0 samples.
+func TrainStatisticalProfileModel(samples []ProfileSample, minDF int, _ float64) *StatisticalProfileModel {
 	if minDF <= 0 {
 		minDF = 2
 	}
-	if alpha <= 0 {
-		alpha = 1.0
-	}
-	m := &StatisticalProfileModel{
-		badCounts:  make(map[string]int),
-		goodCounts: make(map[string]int),
-		vocab:      make(map[string]bool),
-		alpha:      alpha,
+	type doc struct {
+		feats []string
+		isBad bool
 	}
 	df := make(map[string]int)
+	var docs []doc
+	totalBad, totalGood := 0, 0
 	for _, s := range samples {
 		feats := extractProfileFeatures(s)
 		if len(feats) == 0 {
@@ -65,33 +62,86 @@ func TrainStatisticalProfileModel(samples []ProfileSample, minDF int, alpha floa
 		}
 		for _, f := range feats {
 			df[f]++
-			if s.IsBad {
-				m.badCounts[f]++
-			} else {
-				m.goodCounts[f]++
-			}
 		}
+		docs = append(docs, doc{feats: feats, isBad: s.IsBad})
 		if s.IsBad {
-			m.totalBad++
+			totalBad++
 		} else {
-			m.totalGood++
+			totalGood++
 		}
 	}
-	if m.totalBad == 0 || m.totalGood == 0 {
+	if totalBad == 0 || totalGood == 0 {
 		return nil
+	}
+
+	m := &StatisticalProfileModel{
+		weights:   make(map[string]float64),
+		vocab:     make(map[string]bool),
+		totalBad:  totalBad,
+		totalGood: totalGood,
 	}
 	for f, c := range df {
 		if c >= minDF {
 			m.vocab[f] = true
-		} else {
-			delete(m.badCounts, f)
-			delete(m.goodCounts, f)
+		}
+	}
+
+	// Balanced class weights so imbalanced datasets don't bias the intercept.
+	nTotal := float64(totalBad + totalGood)
+	wBad := nTotal / (2.0 * float64(totalBad))
+	wGood := nTotal / (2.0 * float64(totalGood))
+
+	const (
+		epochs   = 25
+		baseLR   = 0.15
+		l2Lambda = 0.005
+	)
+	for epoch := 0; epoch < epochs; epoch++ {
+		lr := baseLR / (1.0 + 0.1*float64(epoch))
+		for _, d := range docs {
+			z := m.bias
+			activeCount := 0
+			for _, f := range d.feats {
+				if m.vocab[f] {
+					z += m.weights[f]
+					activeCount++
+				}
+			}
+			if activeCount == 0 {
+				continue
+			}
+			pred := sigmoid(z)
+			y := 0.0
+			cw := wGood
+			if d.isBad {
+				y = 1.0
+				cw = wBad
+			}
+			errGrad := (pred - y) * cw
+			m.bias -= lr * errGrad
+			step := lr * errGrad
+			for _, f := range d.feats {
+				if m.vocab[f] {
+					w := m.weights[f]
+					m.weights[f] = w*(1.0-lr*l2Lambda) - step
+				}
+			}
 		}
 	}
 	return m
 }
 
-// PredictBadProb returns the balanced-prior probability P(bad | features) in [0, 1].
+func sigmoid(z float64) float64 {
+	if z > 50 {
+		return 1.0
+	}
+	if z < -50 {
+		return 0.0
+	}
+	return 1.0 / (1.0 + math.Exp(-z))
+}
+
+// PredictBadProb returns the calibrated probability P(bad | features) in [0, 1].
 func (m *StatisticalProfileModel) PredictBadProb(s ProfileSample) float64 {
 	if m == nil || m.totalBad == 0 || m.totalGood == 0 {
 		return 0.5
@@ -100,24 +150,13 @@ func (m *StatisticalProfileModel) PredictBadProb(s ProfileSample) float64 {
 	if len(feats) == 0 {
 		return 0.5
 	}
-	logOdds := 0.0
-	badDenom := float64(m.totalBad) + 2.0*m.alpha
-	goodDenom := float64(m.totalGood) + 2.0*m.alpha
+	z := m.bias
 	for _, f := range feats {
-		if !m.vocab[f] {
-			continue
+		if m.vocab[f] {
+			z += m.weights[f]
 		}
-		pBad := (float64(m.badCounts[f]) + m.alpha) / badDenom
-		pGood := (float64(m.goodCounts[f]) + m.alpha) / goodDenom
-		logOdds += math.Log(pBad / pGood)
 	}
-	if logOdds > 50 {
-		return 1.0
-	}
-	if logOdds < -50 {
-		return 0.0
-	}
-	return 1.0 / (1.0 + math.Exp(-logOdds))
+	return sigmoid(z)
 }
 
 func extractProfileFeatures(s ProfileSample) []string {
@@ -176,6 +215,25 @@ func extractProfileFeatures(s ProfileSample) []string {
 	}
 	if hasCJK && hasLat {
 		featSet["st:mixed_cjk_latin"] = true
+	}
+
+	// Obfuscation & solicitation signals
+	lowerJoined := strings.ToLower(joined)
+	if strings.Contains(lowerJoined, "t.me/") || strings.Contains(lowerJoined, "wa.me/") || strings.Contains(lowerJoined, "http") {
+		featSet["st:has_url"] = true
+	}
+	if strings.Contains(lowerJoined, "@") {
+		featSet["st:has_handle"] = true
+	}
+	sepCount, runeCount := 0, 0
+	for _, r := range joined {
+		runeCount++
+		if r == '.' || r == '/' || r == '|' || r == '_' || r == '·' || r == '•' || r == '-' {
+			sepCount++
+		}
+	}
+	if runeCount >= 10 && float64(sepCount)/float64(runeCount) >= 0.15 {
+		featSet["st:high_sep_density"] = true
 	}
 
 	feats := make([]string, 0, len(featSet))
@@ -254,7 +312,19 @@ func (t *StatisticalProfileTrigger) Evaluate(ctx *TriggerContext) (*TriggerResul
 		flagTh = 0.90
 	}
 
-	if prob >= banTh {
+	mode := strings.ToLower(strings.TrimSpace(t.cfg.Mode))
+	if mode == "shadow" {
+		if prob >= flagTh {
+			return &TriggerResult{
+				Triggered: false,
+				TriggerID: t.ID(),
+				Reason:    fmt.Sprintf("Shadow trigger (statistical_profile): P=%.3f", prob),
+			}, nil
+		}
+		return &TriggerResult{Triggered: false}, nil
+	}
+
+	if prob >= banTh && mode != "flag_only" {
 		penalty := t.cfg.RepPenalty
 		if penalty < 50 {
 			penalty = 50
