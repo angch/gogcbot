@@ -4459,7 +4459,10 @@ func TestEstablishedUser_MentionsNonMemberBot_NotBanned(t *testing.T) {
 	})
 
 	establishedUserID := int64(888777666)
-	u, _, _ := b.db.GetOrCreateUser(establishedUserID, "veteran", "Vet", "Eran", 50)
+	u, _, err := b.db.GetOrCreateUser(establishedUserID, "veteran", "Vet", "Eran", 50)
+	if err != nil || u == nil {
+		t.Fatalf("expected user to be created, err=%v", err)
+	}
 	u.Reputation = 50
 	_ = b.db.SetReputation(establishedUserID, 50, "Established member", establishedUserID)
 
@@ -4583,7 +4586,7 @@ func TestPreBannedBot_SendsMessage_DeletedAndBannedImmediately_NotUnbannedBySelf
 
 	bot2, err := b.db.GetUserByID(bot2ID)
 	if err != nil || bot2 == nil || !bot2.IsBanned {
-		t.Errorf("expected bot 8709029843 to be banned, got %+v", bot2)
+		t.Fatalf("expected bot 8709029843 to be banned, got %+v", bot2)
 	}
 	if bot2.Reputation > -50 {
 		t.Errorf("expected bot 8709029843 reputation to be <= -50, got %d", bot2.Reputation)
@@ -4601,7 +4604,7 @@ func TestPreBannedBot_SendsMessage_DeletedAndBannedImmediately_NotUnbannedBySelf
 
 	bot3, err := b.db.GetUserByID(bot3ID)
 	if err != nil || bot3 == nil || !bot3.IsBanned {
-		t.Errorf("expected bot 8672347542 to be banned, got %+v", bot3)
+		t.Fatalf("expected bot 8672347542 to be banned, got %+v", bot3)
 	}
 	if bot3.Reputation > -50 {
 		t.Errorf("expected bot 8672347542 reputation to be <= -50, got %d", bot3.Reputation)

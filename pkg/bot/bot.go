@@ -255,7 +255,7 @@ func (b *Bot) DownloadProfilePhoto(profile *db.UserProfile) ([]byte, error) {
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(directURL)
-	if err != nil {
+	if err != nil || resp == nil {
 		return nil, fmt.Errorf("failed to download profile photo: %w", err)
 	}
 	defer resp.Body.Close()

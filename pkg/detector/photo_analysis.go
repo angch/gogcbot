@@ -71,10 +71,7 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 		rowOff := y * nx
 		for x := 0; x < nx; x++ {
 			sx := bounds.Min.X + (x*w)/nx
-			r, g, b, _ := img.At(sx, sy).RGBA()
-			r8 := uint8(r >> 8)
-			g8 := uint8(g >> 8)
-			b8 := uint8(b >> 8)
+			r8, g8, b8 := safeRGB8(img, sx, sy)
 
 			lums[rowOff+x] = 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
 
@@ -152,8 +149,8 @@ func computeDHash(img image.Image) string {
 		sy := b.Min.Y + (y*h)/8
 		for x := 0; x < 9; x++ {
 			sx := b.Min.X + (x*w)/9
-			r, g, bl, _ := img.At(sx, sy).RGBA()
-			grid[y][x] = 0.299*float64(r>>8) + 0.587*float64(g>>8) + 0.114*float64(bl>>8)
+			r8, g8, b8 := safeRGB8(img, sx, sy)
+			grid[y][x] = 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
 		}
 	}
 	var hash uint64
@@ -167,6 +164,15 @@ func computeDHash(img image.Image) string {
 		}
 	}
 	return fmt.Sprintf("%016x", hash)
+}
+
+func safeRGB8(img image.Image, x, y int) (uint8, uint8, uint8) {
+	c := img.At(x, y)
+	if c == nil {
+		return 0, 0, 0
+	}
+	r, g, b, _ := c.RGBA()
+	return uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)
 }
 
 // HammingDistanceHex returns the bit Hamming distance between two 16-char hex dHashes,

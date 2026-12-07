@@ -19,3 +19,9 @@ go test ./...
 go tool govulncheck ./...
 ./gogcbot validate-rules
 ```
+
+## Verification Before Push
+Run:
+```bash
+go tool nilaway ./...
+```
