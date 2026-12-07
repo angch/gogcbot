@@ -71,6 +71,10 @@ func TestAnalyzeProfilePhoto_TextBandsVsNatural(t *testing.T) {
 	if !bRes.HasTextBands {
 		t.Errorf("expected HasTextBands=true for alternating text-band banner, got %+v", bRes)
 	}
+	if bRes.Top3ColorRatio < 0.90 || bRes.GrayscaleRatio < 0.90 || bRes.AxisAlignedEdgeRatio < 0.50 {
+		t.Errorf("expected banner top3/grayscale/axis-aligned ratios to be high, got top3=%.2f gray=%.2f axis=%.2f",
+			bRes.Top3ColorRatio, bRes.GrayscaleRatio, bRes.AxisAlignedEdgeRatio)
+	}
 
 	// Smooth natural gradient: should NOT trigger QR or text bands
 	grad := image.NewRGBA(image.Rect(0, 0, 192, 192))

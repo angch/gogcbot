@@ -14,23 +14,29 @@ import (
 
 // PhotoAnalysis holds visual heuristics extracted from a user's downloaded profile photo.
 type PhotoAnalysis struct {
-	Analyzed          bool     `json:"analyzed"`
-	Format            string   `json:"format,omitempty"`
-	Width             int      `json:"width"`
-	Height            int      `json:"height"`
-	ByteSize          int      `json:"byte_size"`
-	DHash             string   `json:"dhash,omitempty"`
-	EdgeDensity       float64  `json:"edge_density"`
-	UniformRatio      float64  `json:"uniform_ratio"`
-	TextBandRatio     float64  `json:"text_band_ratio,omitempty"`
-	HasTextBands      bool     `json:"has_text_bands,omitempty"`
-	HasQRPattern      bool     `json:"has_qr_pattern,omitempty"`
-	IsGraphicOrBanner bool     `json:"is_graphic_or_banner"`
-	RiskScore         int      `json:"risk_score"`
-	Signals           []string `json:"signals,omitempty"`
-	MatchedBadHash    bool     `json:"matched_bad_hash,omitempty"`
-	MatchDistance     int      `json:"match_distance,omitempty"`
-	MatchLabel        string   `json:"match_label,omitempty"`
+	Analyzed             bool     `json:"analyzed"`
+	Format               string   `json:"format,omitempty"`
+	Width                int      `json:"width"`
+	Height               int      `json:"height"`
+	ByteSize             int      `json:"byte_size"`
+	DHash                string   `json:"dhash,omitempty"`
+	EdgeDensity          float64  `json:"edge_density"`
+	UniformRatio         float64  `json:"uniform_ratio"`
+	Top3ColorRatio       float64  `json:"top3_color_ratio,omitempty"`
+	GrayscaleRatio       float64  `json:"grayscale_ratio,omitempty"`
+	AxisAlignedEdgeRatio float64  `json:"axis_aligned_edge_ratio,omitempty"`
+	CornerEdgeDensity    float64  `json:"corner_edge_density,omitempty"`
+	CenterEdgeDensity    float64  `json:"center_edge_density,omitempty"`
+	Blockiness           float64  `json:"blockiness,omitempty"`
+	TextBandRatio        float64  `json:"text_band_ratio,omitempty"`
+	HasTextBands         bool     `json:"has_text_bands,omitempty"`
+	HasQRPattern         bool     `json:"has_qr_pattern,omitempty"`
+	IsGraphicOrBanner    bool     `json:"is_graphic_or_banner"`
+	RiskScore            int      `json:"risk_score"`
+	Signals              []string `json:"signals,omitempty"`
+	MatchedBadHash       bool     `json:"matched_bad_hash,omitempty"`
+	MatchDistance        int      `json:"match_distance,omitempty"`
+	MatchLabel           string   `json:"match_label,omitempty"`
 }
 
 // AnalyzeProfilePhoto decodes an image byte slice and computes visual risk signals
@@ -77,6 +83,7 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 	lums := make([]float64, nx*ny)
 	var colorBuckets [4096]int
 	totalSamples := nx * ny
+	grayscalePixels := 0
 
 	for y := 0; y < ny; y++ {
 		sy := bounds.Min.Y + (y*h)/ny
@@ -86,6 +93,11 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 			r8, g8, b8 := safeRGB8(img, sx, sy)
 
 			lums[rowOff+x] = 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
+			mx := max(r8, max(g8, b8))
+			mn := min(r8, min(g8, b8))
+			if mx-mn < 12 {
+				grayscalePixels++
+			}
 
 			// Quantize RGB to 4 bits per channel (4096 buckets) to measure flat/uniform backgrounds.
 			bucket := (uint16(r8>>4) << 8) | (uint16(g8>>4) << 4) | uint16(b8>>4)
@@ -93,32 +105,79 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 		}
 	}
 
-	maxBucketCount := 0
+	var top1, top2, top3 int
 	for _, cnt := range colorBuckets {
-		if cnt > maxBucketCount {
-			maxBucketCount = cnt
+		if cnt > top1 {
+			top3, top2, top1 = top2, top1, cnt
+		} else if cnt > top2 {
+			top3, top2 = top2, cnt
+		} else if cnt > top3 {
+			top3 = cnt
 		}
 	}
-	res.UniformRatio = float64(maxBucketCount) / float64(totalSamples)
+	res.UniformRatio = float64(top1) / float64(totalSamples)
+	res.Top3ColorRatio = float64(top1+top2+top3) / float64(totalSamples)
+	res.GrayscaleRatio = float64(grayscalePixels) / float64(totalSamples)
 
-	// Measure high-contrast edges between adjacent sampled pixels.
+	// Measure high-contrast edges, center vs corner density, and axis-aligned orientation.
 	edgePairs := 0
 	sharpEdges := 0
+	centerPairs, centerEdges := 0, 0
+	cornerPairs, cornerEdges := 0, 0
+	strongGrads, axisAligned := 0, 0
 	const edgeThreshold = 40.0
 	for y := 0; y < ny; y++ {
 		rowOff := y * nx
+		inCenterY := y >= ny/4 && y < (3*ny)/4
+		inCornerY := !inCenterY
 		for x := 0; x < nx; x++ {
 			cur := lums[rowOff+x]
+			inCenter := inCenterY && x >= nx/4 && x < (3*nx)/4
+			inCorner := inCornerY && (x < nx/4 || x >= (3*nx)/4)
 			if x+1 < nx {
 				edgePairs++
-				if math.Abs(cur-lums[rowOff+x+1]) >= edgeThreshold {
+				isEdge := math.Abs(cur-lums[rowOff+x+1]) >= edgeThreshold
+				if isEdge {
 					sharpEdges++
+				}
+				if inCenter {
+					centerPairs++
+					if isEdge {
+						centerEdges++
+					}
+				} else if inCorner {
+					cornerPairs++
+					if isEdge {
+						cornerEdges++
+					}
 				}
 			}
 			if y+1 < ny {
 				edgePairs++
-				if math.Abs(cur-lums[rowOff+nx+x]) >= edgeThreshold {
+				isEdge := math.Abs(cur-lums[rowOff+nx+x]) >= edgeThreshold
+				if isEdge {
 					sharpEdges++
+				}
+				if inCenter {
+					centerPairs++
+					if isEdge {
+						centerEdges++
+					}
+				} else if inCorner {
+					cornerPairs++
+					if isEdge {
+						cornerEdges++
+					}
+				}
+			}
+			if x+1 < nx && y+1 < ny {
+				gx := math.Abs(lums[rowOff+x+1] - cur)
+				gy := math.Abs(lums[rowOff+nx+x] - cur)
+				if gx+gy >= edgeThreshold {
+					strongGrads++
+					if gx >= 2.0*gy || gy >= 2.0*gx {
+						axisAligned++
+					}
 				}
 			}
 		}
@@ -126,6 +185,16 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 	if edgePairs > 0 {
 		res.EdgeDensity = float64(sharpEdges) / float64(edgePairs)
 	}
+	if centerPairs > 0 {
+		res.CenterEdgeDensity = float64(centerEdges) / float64(centerPairs)
+	}
+	if cornerPairs > 0 {
+		res.CornerEdgeDensity = float64(cornerEdges) / float64(cornerPairs)
+	}
+	if strongGrads > 0 {
+		res.AxisAlignedEdgeRatio = float64(axisAligned) / float64(strongGrads)
+	}
+	res.Blockiness = computeBlockiness(img)
 
 	res.RiskScore = 5
 	res.Signals = append(res.Signals, "photo_verified")
@@ -151,10 +220,54 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 	if res.HasQRPattern {
 		res.Signals = append(res.Signals, "qr_finder_pattern")
 	}
+	if res.Top3ColorRatio >= 0.70 {
+		res.Signals = append(res.Signals, "flat_palette")
+	}
+	if res.GrayscaleRatio >= 0.85 {
+		res.Signals = append(res.Signals, "grayscale_dominant")
+	}
+	if res.AxisAlignedEdgeRatio >= 0.75 {
+		res.Signals = append(res.Signals, "axis_aligned_edges")
+	}
 
 	res.DHash = computeDHash(img)
 
 	return res
+}
+
+// computeBlockiness measures the ratio of luminance discontinuity at 8x8 JPEG block
+// boundaries vs interior pixels across up to 16 sampled rows (<20us).
+func computeBlockiness(img image.Image) float64 {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 16 || h < 8 {
+		return 0
+	}
+	rowStep := max(1, h/16)
+	var bndSum, intSum float64
+	var bndCnt, intCnt int
+	lumAt := func(x, y int) float64 {
+		r8, g8, b8 := safeRGB8(img, x, y)
+		return 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
+	}
+	for y := b.Min.Y; y < b.Max.Y; y += rowStep {
+		for x := b.Min.X + 8; x < b.Max.X; x += 8 {
+			bndSum += math.Abs(lumAt(x, y) - lumAt(x-1, y))
+			bndCnt++
+			if x+4 < b.Max.X {
+				intSum += math.Abs(lumAt(x+4, y) - lumAt(x+3, y))
+				intCnt++
+			}
+		}
+	}
+	if bndCnt == 0 || intCnt == 0 {
+		return 0
+	}
+	avgInt := intSum / float64(intCnt)
+	if avgInt < 1.0 {
+		avgInt = 1.0
+	}
+	return (bndSum / float64(bndCnt)) / avgInt
 }
 
 // detectTextBands measures horizontal bands of high-frequency vertical strokes
