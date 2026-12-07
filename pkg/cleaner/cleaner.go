@@ -40,6 +40,7 @@ func (c *RetentionCleaner) RunOnce() (oldPruned int64, userPruned int64, err err
 
 	_, _ = c.db.PruneOldShieldyMessages(c.retentionDays)
 	_, _ = c.db.PruneOldUserJoins(c.retentionDays)
+	_, _ = c.db.PruneOldLatencyEvents(c.retentionDays)
 
 	return oldPruned, userPruned, nil
 }

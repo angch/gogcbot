@@ -30,6 +30,12 @@ var statusCmd = &cobra.Command{
 		fmt.Printf("Auto-Flag Enabled   : %t\n", cfg.AutoFlag.Enabled)
 		fmt.Println("---------------------------------")
 		fmtPrintfStats(stats)
+		if lat, err := database.GetLatencySummary(24, true); err == nil && lat.Count > 0 {
+			fmt.Println("---------------------------------")
+			fmt.Printf("Spam Latency 24h (n=%d): Avg %.0fms | P50 %dms | P95 %dms | Max %dms (Detect %.0fms, Action %.0fms, TG-Lag %.0fms)\n",
+				lat.Count, lat.AvgTotalMs, lat.P50TotalMs, lat.P95TotalMs, lat.MaxTotalMs,
+				lat.AvgDetectMs, lat.AvgActionMs, lat.AvgTGLagMs)
+		}
 		return nil
 	},
 }

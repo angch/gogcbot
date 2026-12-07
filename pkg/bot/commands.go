@@ -176,6 +176,15 @@ func (b *Bot) cmdStatus(msg *tgbotapi.Message) {
 		b.cfg.AutoFlag.LowRepThreshold,
 		b.cfg.AutoFlag.FlagOnLinks,
 	)
+	if lat, err := b.db.GetLatencySummary(24, true); err == nil && lat.Count > 0 {
+		statusText += fmt.Sprintf(
+			"\n⚡ **Spam Response Latency (24h, n=%d)**:\n"+
+				"• Total: Avg `%.0fms` | P50 `%dms` | P95 `%dms` | Max `%dms`\n"+
+				"• Breakdown: Detect `%.0fms` | Action `%.0fms` | TG-Lag `%.0fms`",
+			lat.Count, lat.AvgTotalMs, lat.P50TotalMs, lat.P95TotalMs, lat.MaxTotalMs,
+			lat.AvgDetectMs, lat.AvgActionMs, lat.AvgTGLagMs,
+		)
+	}
 	b.replyText(msg, statusText)
 }
 

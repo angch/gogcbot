@@ -509,11 +509,25 @@ func (d *DB) AutoMigrate() error {
 		`ALTER TABLE cached_photos ADD COLUMN audit_reason TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE cached_photos ADD COLUMN purged_at DATETIME;`,
 		`CREATE INDEX IF NOT EXISTS idx_cached_photos_dhash ON cached_photos(dhash);`,
+		`CREATE TABLE IF NOT EXISTS latency_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			event_type TEXT NOT NULL,
+			trigger_id TEXT NOT NULL DEFAULT '',
+			chat_id INTEGER NOT NULL DEFAULT 0,
+			user_id INTEGER NOT NULL DEFAULT 0,
+			is_action_taken BOOLEAN NOT NULL DEFAULT 0,
+			detect_ms INTEGER NOT NULL DEFAULT 0,
+			action_ms INTEGER NOT NULL DEFAULT 0,
+			total_ms INTEGER NOT NULL DEFAULT 0,
+			tg_lag_ms INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_latency_events_created ON latency_events(created_at);`,
 	}
 
 	var userVersion int
 	_ = d.QueryRow(`PRAGMA user_version`).Scan(&userVersion)
-	if userVersion >= 1 {
+	if userVersion >= 2 {
 		return nil
 	}
 
@@ -521,9 +535,11 @@ func (d *DB) AutoMigrate() error {
 		_, _ = d.Exec(stmt)
 	}
 
-	_ = d.EnsureKnownDataSeeded()
-	_ = d.backfillBannedBotMentions()
-	_, _ = d.Exec(`PRAGMA user_version = 1`)
+	if userVersion < 1 {
+		_ = d.EnsureKnownDataSeeded()
+		_ = d.backfillBannedBotMentions()
+	}
+	_, _ = d.Exec(`PRAGMA user_version = 2`)
 	return nil
 }
 
@@ -755,6 +771,21 @@ func (d *DB) InitSchema() error {
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_dryrun_gates_type ON dryrun_gates(action_type, executed_at DESC);
+
+	CREATE TABLE IF NOT EXISTS latency_events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		event_type TEXT NOT NULL,
+		trigger_id TEXT NOT NULL DEFAULT '',
+		chat_id INTEGER NOT NULL DEFAULT 0,
+		user_id INTEGER NOT NULL DEFAULT 0,
+		is_action_taken BOOLEAN NOT NULL DEFAULT 0,
+		detect_ms INTEGER NOT NULL DEFAULT 0,
+		action_ms INTEGER NOT NULL DEFAULT 0,
+		total_ms INTEGER NOT NULL DEFAULT 0,
+		tg_lag_ms INTEGER NOT NULL DEFAULT 0,
+		created_at DATETIME NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_latency_events_created ON latency_events(created_at);
 	`
 	_, err := d.Exec(schema)
 	if err != nil {

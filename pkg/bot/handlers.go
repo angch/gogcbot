@@ -130,6 +130,13 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 	if msg.From == nil {
 		return
 	}
+	receivedAt := time.Now()
+	var tgLagMs int64
+	if msg.Date > 0 {
+		if lag := receivedAt.Sub(msg.Time()).Milliseconds(); lag > 0 {
+			tgLagMs = lag
+		}
+	}
 
 	chat := msg.Chat
 	// If message is in a supergroup/group/channel, track the group
@@ -462,6 +469,7 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		}
 
 		if b.Detector() != nil {
+			detectStart := time.Now()
 			results, err := b.Detector().Evaluate(tCtx)
 			if err == nil && len(results) == 0 {
 				var cachedProf *db.UserProfile
@@ -470,11 +478,17 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 				}
 				results, err = b.EvaluateProfileRiskFallback(tCtx, cachedProf)
 			}
+			detectMs := time.Since(detectStart).Milliseconds()
 			if err != nil {
 				log.Printf("[Bot] Error evaluating detection triggers: %v", err)
 			} else if len(results) > 0 {
+				actionStart := time.Now()
 				actionTaken := false
+				firstTriggerID := ""
 				for _, res := range results {
+					if firstTriggerID == "" {
+						firstTriggerID = res.TriggerID
+					}
 					log.Printf("[Bot Trigger] Rule '%s' fired for user %d in chat %d: %s", res.TriggerID, user.UserID, chat.ID, res.Reason)
 					b.ExecuteActions(chat.ID, user, dbMsg, res.Actions)
 					for _, act := range res.Actions {
@@ -498,7 +512,9 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 						}
 					}
 				}
+				actionMs := time.Since(actionStart).Milliseconds()
 				if actionTaken {
+					b.recordLatency("message_trigger", firstTriggerID, chat.ID, user.UserID, true, detectMs, actionMs, time.Since(receivedAt).Milliseconds(), tgLagMs)
 					return
 				}
 			}
@@ -515,8 +531,13 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		}
 
 		flagged := b.checkAutoFlagRules(msg, dbMsg, user, chat.Title)
-		if !flagged && strings.TrimSpace(text) != "" && msg.EditDate == 0 {
-			b.bumpUnflaggedReputation(user)
+		if flagged {
+			b.recordLatency("auto_flag", "auto_flag", chat.ID, user.UserID, true, 0, 0, time.Since(receivedAt).Milliseconds(), tgLagMs)
+		} else {
+			b.recordLatency("clean_message", "", chat.ID, user.UserID, false, 0, 0, time.Since(receivedAt).Milliseconds(), tgLagMs)
+			if strings.TrimSpace(text) != "" && msg.EditDate == 0 {
+				b.bumpUnflaggedReputation(user)
+			}
 		}
 	}
 }
@@ -785,6 +806,13 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 	if b.cfg.ModerationGroupID != 0 && chatID == b.cfg.ModerationGroupID {
 		return
 	}
+	receivedAt := time.Now()
+	var tgLagMs int64
+	if joinMsg != nil && joinMsg.Date > 0 {
+		if lag := receivedAt.Sub(joinMsg.Time()).Milliseconds(); lag > 0 {
+			tgLagMs = lag
+		}
+	}
 
 	if groupTitle == "" {
 		groupTitle = fmt.Sprintf("Chat %d", chatID)
@@ -887,13 +915,16 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 	}
 
 	// 2. Evaluate join triggers through unified detector pipeline
+	detectStart := time.Now()
 	results, err := b.EvaluateUserContext(user, profile, chatID, groupTitle, true, 0)
+	detectMs := time.Since(detectStart).Milliseconds()
 	if err != nil {
 		log.Printf("[User Joined] Error evaluating triggers for user %d: %v", user.UserID, err)
 	}
 
 	for _, res := range results {
 		if res != nil && res.Triggered {
+			actionStart := time.Now()
 			log.Printf("[Bot Trigger] Rule '%s' fired on join for user %d (@%s) in chat %d: %s",
 				res.TriggerID, user.UserID, user.Username, chatID, res.Reason)
 
@@ -918,6 +949,8 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 			}
 
 			b.ExecuteActions(chatID, user, alertMsg, res.Actions)
+			actionMs := time.Since(actionStart).Milliseconds()
+			b.recordLatency("join_trigger", res.TriggerID, chatID, user.UserID, true, detectMs, actionMs, time.Since(receivedAt).Milliseconds(), tgLagMs)
 			return
 		}
 	}
@@ -1142,6 +1175,7 @@ func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser
 	if tgUser == nil {
 		return false
 	}
+	start := time.Now()
 	var bannedUsername bool
 	var bRec *db.BannedUsernameRecord
 	if tgUser.UserName != "" {
@@ -1226,7 +1260,42 @@ func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser
 		}
 		_ = b.SendTriggerBanAlert(chatID, alertUser, alertMsg, fmt.Sprintf("Autoban: in ban list (%s)", reasonStr))
 	}
+	var tgLagMs int64
+	if msg != nil && msg.Date > 0 {
+		if lag := start.Sub(msg.Time()).Milliseconds(); lag > 0 {
+			tgLagMs = lag
+		}
+	}
+	evType := "banlist_join"
+	if msg != nil && text != "" {
+		evType = "banlist_message"
+	} else if !sendAlert {
+		evType = "banlist_chat_member"
+	}
+	totalMs := time.Since(start).Milliseconds()
+	b.recordLatency(evType, "ban_list", chatID, tgUser.ID, true, 0, totalMs, totalMs, tgLagMs)
 	return true
+}
+
+func (b *Bot) recordLatency(eventType, triggerID string, chatID, userID int64, actionTaken bool, detectMs, actionMs, totalMs, tgLagMs int64) {
+	if actionTaken {
+		log.Printf("[Latency] Event: %s | Trigger: %s | Total: %dms | Detect: %dms | Action: %dms | TG-Lag: %dms | Chat: %d | User: %d",
+			eventType, triggerID, totalMs, detectMs, actionMs, tgLagMs, chatID, userID)
+	}
+	if b.db != nil {
+		_ = b.db.RecordLatencyEvent(&db.LatencyEvent{
+			EventType:     eventType,
+			TriggerID:     triggerID,
+			ChatID:        chatID,
+			UserID:        userID,
+			IsActionTaken: actionTaken,
+			DetectMs:      detectMs,
+			ActionMs:      actionMs,
+			TotalMs:       totalMs,
+			TGLagMs:       tgLagMs,
+			CreatedAt:     time.Now(),
+		})
+	}
 }
 
 func (b *Bot) banMentionedBot(chatID int64, sender *db.User, botName string, botUID int64, seen map[string]bool) {
