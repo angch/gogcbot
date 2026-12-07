@@ -100,42 +100,27 @@ In [pkg/bot/bot.go](file:///home/angch/project/gogcbot/pkg/bot/bot.go#L851-L925)
   - `51..150`: triggers if `scriptCount >= 5` and `ratio >= minRatio` (default `0.15`).
   - `> 150`: triggers if `(scriptCount >= 10 && ratio >= minRatio)` or `scriptCount >= 25`.
 - **Statistical Profile Classifier (`StatisticalProfileModel`)** in [statistical_profile_trigger.go](file:///home/angch/project/gogcbot/pkg/detector/statistical_profile_trigger.go):
-  - Extracts a deduplicated feature set per profile: normalized 2-grams and 3-grams (`g2:`, `g3:`) over stripped text, ASCII word tokens (`w:`), and structural flags (`sig:has_bio`, `sig:has_channel`, `sig:mixed_cjk_latin`, `sig:long_name`, `sig:no_username`, etc.).
-  - Trains once at `BuildDetector` time from `known_good_data` and `known_bad_data` (`minDF = 2`, Laplace `alpha = 1.0`, balanced 0.5 prior).
-  - Enforces `P(bad) >= 0.98` -> ban, `P(bad) >= 0.90` -> flag.
+  - Tokenizes each profile field separately (`DisplayName`, `Bio`, `PersonalChatTitle`, `PersonalChatUsername`, `BusinessIntro`) to extract normalized 2-grams/3-grams (`g2:`, `g3:`), ASCII word tokens (`w:`), and structural/obfuscation flags (`st:bio_at`, `st:mixed_cjk_latin`, `st:has_url`, `st:has_handle`, `st:high_sep_density`).
+  - Trains an **L2-normalized, L2-regularized Logistic Regression** classifier (`TrainStatisticalProfileModel`) on in-scope `known_good_data` and `known_bad_data` samples (`hasSubstantiveProfileEvidence`, `minDF = 2`, capped class-weight ratio `<= 4.0`, deterministic per-epoch SGD shuffling, uniform per-epoch L2 decay).
+  - Applies a minimum-evidence gate (`hasSecondaryText || hasDisplayNameSignal(displayName)` and `matched >= 3`) so plain name-only profiles are never auto-banned regardless of length.
+  - Supports `mode: enforce | flag_only | shadow`, enforces `P(bad) >= 0.98` -> ban and `P(bad) >= 0.90` -> flag, and attaches top-3 positive feature attributions to alert/log reasons.
 - **Profile Photo Analysis & Perceptual Hashing** in [photo_analysis.go](file:///home/angch/project/gogcbot/pkg/detector/photo_analysis.go):
-  - Samples a deterministic `<= 64x64` pixel grid: computes 12-bit quantized color uniformity (`UniformRatio`) and adjacent-pixel luminance edge density (`EdgeDensity`, threshold `40.0`). Flags flat-background + sharp-edge graphics/banners (`+15`) and low-res avatars (`<160px`, `+5`).
-  - Computes a **64-bit dHash** (`9x8` luminance grid comparing `lum[x] > lum[x+1]`).
-  - `MatchBadPhotoHash` ([db.go](file:///home/angch/project/gogcbot/pkg/db/db.go)) checks exact `sha256` via index first, then scans `banned`/`zero_tolerance` dHashes within Hamming distance `<= 6` (ignoring low-entropy dHashes with `<8` or `>56` set bits). A match adds `+50` to `profile_risk`.
+  - Inspects dimensions via `image.DecodeConfig` first (rejecting `> 16_000_000` pixels to prevent image-bomb OOMs), then samples a `<= 64x64` grid for color uniformity (`UniformRatio`) and luminance edge density (`EdgeDensity`, threshold `40.0`).
+  - Computes an area-averaged **64-bit dHash** (`9x8` luminance grid).
+  - `MatchBadPhotoHash` ([db.go](file:///home/angch/project/gogcbot/pkg/db/db.go)) checks exact `sha256` via index first, then scans the in-memory `badDHashCache` within Hamming distance `<= 6` (ignoring low-entropy dHashes with `<8` or `>56` set bits). A match adds `+50` to `profile_risk`, and `NeedsPhotoAnalysis` uses `maxPhotoScore = 75` so zero-pre-score profiles can still be checked.
 
 ---
 
-## 4. Identified Places for Improvement
+## 4. Implemented Hardening & Validation
 
-### High Priority (Correctness & Coverage)
-
-1. ~~**`ProfileRiskTrigger` is excluded from `Detector` and `validate-rules`**~~ ✅ *Implemented*
-   - `Detector` now supports `RegisterFallbackTrigger` / `EvaluateFallback`; `BuildDetector` registers `ProfileRiskTrigger` as a fallback trigger and `ValidateAgainstKnownGoodAndBad` evaluates fallback triggers when primary triggers do not fire.
-
-2. ~~**`NeedsPhotoAnalysis` can miss `MatchedBadHash` photos**~~ ✅ *Partially Implemented*
-   - `RunPhotoCachePass` now calls `enforceBadPhotoMatch` when an unbanned low-rep user's photo matches a known-bad hash in the background, and `EvaluateProfileRiskFallback` checks `cached_photos` by `file_unique_id` first.
-
-3. **`chat_join_request` is not inspected before approval** *(Remaining)*
-   - *Where*: `handleUpdate` (`handlers.go`) and [pre_notification_moderation.md](file:///home/angch/project/gogcbot/docs/pre_notification_moderation.md).
-   - *Issue*: Reactive deletion after `new_chat_members` still triggers mobile push notifications before `deleteMessage` completes. `chat_join_request` updates are subscribed and logged, but not yet evaluated/declined pre-entry.
-   - *Improvement*: Route `update.ChatJoinRequest` through `EvaluateUserContext` and call `DeclineChatJoinRequest` + cross-group ban on trigger hits (or `ApproveChatJoinRequest` when clean).
-
-### Medium Priority (Performance & Algorithmic)
-
-4. ~~**Duplicate photo downloads & missing cache write-back in `EvaluateProfileRiskFallback`**~~ ✅ *Implemented*
-   - `analyzeProfilePhotoWithCache` checks `cached_photos` first and writes newly downloaded fingerprints back immediately.
-
-5. ~~**Static startup-trained `statistical_profile` model**~~ ✅ *Implemented*
-   - `TrainStatisticalProfileModel` prunes non-vocab keys (`df < minDF`) after training, and `RefreshDetector()` retrains the detector when moderators click `🏷️ Add to Known Bad`.
-
-6. **Linear dHash scan & non-indexed queries in `pkg/db`** *(Partially Implemented)*
-   - ~~`GetRecursiveAssociatedUserIDs` BFS~~ ✅ *Implemented* (now uses a single SQLite `WITH RECURSIVE` CTE).
-   - *Remaining*: Cache bad `uint64` dHashes in memory (avoiding `strconv.ParseUint` per row) and add `COLLATE NOCASE` / normalized username indexes for `GetUserByUsername` / `GetUserProfileByUsername`.
-
-7. ~~**`RescanLowRepUsers` vs `RunSleeperProfileRescan` loop duplication**~~ ✅ *Implemented* (extracted `evaluateRescanCandidate`).
-   - *Remaining*: Unify `handleMessage`'s manual `TriggerContext` construction with `EvaluateUserContext`.
+1. **Pre-entry & Evasion Hardening (`pkg/bot`, `pkg/detector`, `pkg/db`)**:
+   - `handleChatJoinRequest` checks `user.IsBanned`, `checkAndEnforceBanList`, and `EvaluateUserContext`, declining and banning spam requests before entry.
+   - `handleMessage` only early-returns on recognized/authorized commands, requires `msg.From.IsBot` before routing to `handleShieldyChallengeMessage`, handles `SenderChat` / `@Channel_Bot` posts, caps and caches `ExtractMentionedEntities` lookups, and removes `RecordUserInvite` inference from message `@mentions` (`banMentionedBot` skips `b.botUser` and protected users).
+   - `FoldHomoglyphs` and `stripSpamSeparators` strip `unicode.Cf` (zero-width/format) and combining marks and fold fullwidth ASCII + Cyrillic lookalikes.
+   - `CreateFlaggedPost` deduplicates pending flags per `user_id` as well as `(group_chat_id, group_message_id)`, and `ExecuteActions` skips `ActionFlagMessage` when `ActionBanUser` is present.
+2. **Database & Cache Performance (`pkg/db`, `pkg/bot`)**:
+   - Dedicated read-only SQLite pool (`readDB`), `COLLATE NOCASE` username indexes (schema v3), and in-memory `badDHashCache`.
+   - Shared bounded `ttlBoolCache` for `adminCache`, `primaryMemberCache`, `modGroupCache`, and `mentionMemberCache`.
+3. **Confusion Matrix & Fuzz/Synthetic Verification (`pkg/detector`)**:
+   - `./gogcbot validate-rules` computes and prints unique-profile Confusion Matrix metrics (`TP`, `FN`, `FP`, `TN`, `Precision`, `Recall`, `F1`, `FPR`) plus per-trigger TP/FP counts.
+   - Native Go fuzz targets (`FuzzStatisticalProfile_ThinEvidence`, `FuzzAllTriggers_BenignThinProfiles`) and a 100-case synthetic adversarial/benign evaluation suite (`TestSyntheticEvaluation_100Cases`) verify thin-evidence safety and evasion resistance.
