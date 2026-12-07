@@ -40,6 +40,15 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 		return res
 	}
 
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return res
+	}
+	const maxImagePixels = 16_000_000
+	if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return res
+	}
+
 	img, format, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return res
@@ -146,11 +155,31 @@ func computeDHash(img image.Image) string {
 	}
 	var grid [8][9]float64
 	for y := 0; y < 8; y++ {
-		sy := b.Min.Y + (y*h)/8
+		y0 := b.Min.Y + (y*h)/8
+		y1 := b.Min.Y + ((y+1)*h)/8
+		if y1 <= y0 {
+			y1 = y0 + 1
+		}
+		stepY := max(1, (y1-y0)/4)
 		for x := 0; x < 9; x++ {
-			sx := b.Min.X + (x*w)/9
-			r8, g8, b8 := safeRGB8(img, sx, sy)
-			grid[y][x] = 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
+			x0 := b.Min.X + (x*w)/9
+			x1 := b.Min.X + ((x+1)*w)/9
+			if x1 <= x0 {
+				x1 = x0 + 1
+			}
+			stepX := max(1, (x1-x0)/4)
+			var sum float64
+			var cnt int
+			for sy := y0; sy < y1; sy += stepY {
+				for sx := x0; sx < x1; sx += stepX {
+					r8, g8, b8 := safeRGB8(img, sx, sy)
+					sum += 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
+					cnt++
+				}
+			}
+			if cnt > 0 {
+				grid[y][x] = sum / float64(cnt)
+			}
 		}
 	}
 	var hash uint64

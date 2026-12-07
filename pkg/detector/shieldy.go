@@ -48,8 +48,6 @@ func IsProfileBanReason(reason string) bool {
 		strings.Contains(lower, "nonsense_bio") ||
 		strings.Contains(lower, "profile_risk") ||
 		strings.Contains(lower, "statistical_profile") ||
-		strings.Contains(lower, "profile") ||
-		strings.Contains(lower, "bio") ||
 		strings.Contains(lower, "username anomaly") ||
 		strings.Contains(lower, "join") ||
 		strings.Contains(lower, "rescan")

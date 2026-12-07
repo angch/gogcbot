@@ -3,11 +3,13 @@ package detector
 import (
 	"fmt"
 	"math"
+	"math/rand"
+	"sort"
 	"strings"
 	"unicode"
 )
 
-// StatisticalProfileTriggerConfig configures the database-trained Naive Bayes
+// StatisticalProfileTriggerConfig configures the database-trained L2-regularized Logistic Regression
 // profile classifier that detects rotated/unseen spam wordings.
 type StatisticalProfileTriggerConfig struct {
 	Enabled       bool    `mapstructure:"enabled" yaml:"enabled"`
@@ -42,9 +44,10 @@ type StatisticalProfileModel struct {
 	totalGood int
 }
 
-// TrainStatisticalProfileModel trains a balanced L2-regularized Logistic Regression classifier
-// from labeled good and bad profile samples. Returns nil if either class has 0 samples.
-func TrainStatisticalProfileModel(samples []ProfileSample, minDF int, _ float64) *StatisticalProfileModel {
+// TrainStatisticalProfileModel trains a balanced, L2-normalized, L2-regularized
+// Logistic Regression classifier from in-scope labeled good and bad profile samples.
+// Returns nil if either class has 0 in-scope samples.
+func TrainStatisticalProfileModel(samples []ProfileSample, minDF int) *StatisticalProfileModel {
 	if minDF <= 0 {
 		minDF = 2
 	}
@@ -56,6 +59,9 @@ func TrainStatisticalProfileModel(samples []ProfileSample, minDF int, _ float64)
 	var docs []doc
 	totalBad, totalGood := 0, 0
 	for _, s := range samples {
+		if !hasSubstantiveProfileEvidence(s) {
+			continue
+		}
 		feats := extractProfileFeatures(s)
 		if len(feats) == 0 {
 			continue
@@ -86,30 +92,42 @@ func TrainStatisticalProfileModel(samples []ProfileSample, minDF int, _ float64)
 		}
 	}
 
-	// Balanced class weights so imbalanced datasets don't bias the intercept.
+	// Balanced class weights with capped ratio (<= 4.0) to prevent small-class SGD overshooting.
 	nTotal := float64(totalBad + totalGood)
 	wBad := nTotal / (2.0 * float64(totalBad))
 	wGood := nTotal / (2.0 * float64(totalGood))
+	if wGood > 4.0*wBad {
+		wGood = 4.0 * wBad
+	}
+	if wBad > 4.0*wGood {
+		wBad = 4.0 * wGood
+	}
 
 	const (
-		epochs   = 25
-		baseLR   = 0.15
-		l2Lambda = 0.005
+		epochs   = 40
+		baseLR   = 0.25
+		l2Lambda = 0.002
 	)
 	for epoch := 0; epoch < epochs; epoch++ {
-		lr := baseLR / (1.0 + 0.1*float64(epoch))
+		lr := baseLR / (1.0 + 0.05*float64(epoch))
+		rng := rand.New(rand.NewSource(int64(epoch) + 1))
+		rng.Shuffle(len(docs), func(i, j int) {
+			docs[i], docs[j] = docs[j], docs[i]
+		})
 		for _, d := range docs {
-			z := m.bias
+			sumW := 0.0
 			activeCount := 0
 			for _, f := range d.feats {
 				if m.vocab[f] {
-					z += m.weights[f]
+					sumW += m.weights[f]
 					activeCount++
 				}
 			}
 			if activeCount == 0 {
 				continue
 			}
+			scale := 1.0 / math.Sqrt(float64(activeCount))
+			z := m.bias + scale*sumW
 			pred := sigmoid(z)
 			y := 0.0
 			cw := wGood
@@ -119,13 +137,17 @@ func TrainStatisticalProfileModel(samples []ProfileSample, minDF int, _ float64)
 			}
 			errGrad := (pred - y) * cw
 			m.bias -= lr * errGrad
-			step := lr * errGrad
+			step := lr * errGrad * scale
 			for _, f := range d.feats {
 				if m.vocab[f] {
-					w := m.weights[f]
-					m.weights[f] = w*(1.0-lr*l2Lambda) - step
+					m.weights[f] -= step
 				}
 			}
+		}
+		// Apply L2 regularization decay uniformly across all weights once per epoch.
+		decay := 1.0 - lr*l2Lambda
+		for f, w := range m.weights {
+			m.weights[f] = w * decay
 		}
 	}
 	return m
@@ -141,39 +163,90 @@ func sigmoid(z float64) float64 {
 	return 1.0 / (1.0 + math.Exp(-z))
 }
 
-// PredictBadProb returns the calibrated probability P(bad | features) in [0, 1].
+// PredictBadProb returns the L2-normalized probability P(bad | features) in [0, 1].
 func (m *StatisticalProfileModel) PredictBadProb(s ProfileSample) float64 {
+	prob, _ := m.PredictBadProbWithReasons(s, 0)
+	return prob
+}
+
+// PredictBadProbWithReasons returns the L2-normalized probability P(bad | features)
+// and up to topK highest positive-weight matched features for explainability.
+func (m *StatisticalProfileModel) PredictBadProbWithReasons(s ProfileSample, topK int) (float64, []string) {
 	if m == nil || m.totalBad == 0 || m.totalGood == 0 {
-		return 0.5
+		return 0.5, nil
 	}
-	feats := extractProfileFeatures(s)
-	if len(feats) == 0 {
-		return 0.5
+	featSet := extractProfileFeatureSet(s)
+	if len(featSet) == 0 {
+		return 0.5, nil
 	}
-	z := m.bias
-	for _, f := range feats {
+	sumW := 0.0
+	matched := 0
+	type featWeight struct {
+		feat   string
+		weight float64
+	}
+	var topPos []featWeight
+	for f := range featSet {
 		if m.vocab[f] {
-			z += m.weights[f]
+			w := m.weights[f]
+			sumW += w
+			matched++
+			if topK > 0 && w > 0 {
+				topPos = append(topPos, featWeight{feat: f, weight: w})
+			}
 		}
 	}
-	return sigmoid(z)
+	if matched < 3 {
+		return 0.5, nil
+	}
+	z := m.bias + sumW/math.Sqrt(float64(matched))
+	prob := sigmoid(z)
+	if topK <= 0 || len(topPos) == 0 {
+		return prob, nil
+	}
+	sort.Slice(topPos, func(i, j int) bool {
+		return topPos[i].weight > topPos[j].weight
+	})
+	if len(topPos) > topK {
+		topPos = topPos[:topK]
+	}
+	reasons := make([]string, len(topPos))
+	for i, fw := range topPos {
+		reasons[i] = fmt.Sprintf("%s(+%.2f)", fw.feat, fw.weight)
+	}
+	return prob, reasons
+}
+
+func hasSubstantiveProfileEvidence(s ProfileSample) bool {
+	if strings.TrimSpace(s.Bio) != "" ||
+		strings.TrimSpace(s.PersonalChatTitle) != "" ||
+		strings.TrimSpace(s.PersonalChatUsername) != "" ||
+		strings.TrimSpace(s.BusinessIntro) != "" {
+		return true
+	}
+	return hasDisplayNameSignal(strings.TrimSpace(s.DisplayName))
 }
 
 func extractProfileFeatures(s ProfileSample) []string {
-	joined := strings.TrimSpace(strings.Join([]string{
-		s.DisplayName,
-		s.Bio,
-		s.PersonalChatTitle,
-		s.PersonalChatUsername,
-		s.BusinessIntro,
-	}, " "))
-	if joined == "" {
+	featSet := extractProfileFeatureSet(s)
+	if len(featSet) == 0 {
 		return nil
 	}
-	norm := NormalizeProfileName(joined)
+	feats := make([]string, 0, len(featSet))
+	for f := range featSet {
+		feats = append(feats, f)
+	}
+	return feats
+}
+
+func addTextFieldFeatures(featSet map[string]bool, field string) {
+	field = strings.TrimSpace(field)
+	if field == "" {
+		return
+	}
+	norm := NormalizeProfileName(field)
 	compact := stripStatisticalSeparators(norm)
 
-	featSet := make(map[string]bool)
 	var cur strings.Builder
 	for _, r := range norm {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
@@ -198,49 +271,92 @@ func extractProfileFeatures(s ProfileSample) []string {
 			featSet["g3:"+string(runes[i:i+3])] = true
 		}
 	}
+}
 
-	if strings.Contains(s.Bio, "@") {
-		featSet["st:bio_at"] = true
+type textSignals struct {
+	hasURL     bool
+	hasHandle  bool
+	hasMixed   bool
+	highSepDen bool
+}
+
+func scanTextSignals(text string) textSignals {
+	var sig textSignals
+	if text == "" {
+		return sig
 	}
-	if strings.TrimSpace(s.Username) == "" {
-		featSet["st:empty_username"] = true
-	}
+	lower := strings.ToLower(text)
+	sig.hasURL = strings.Contains(lower, "t.me/") || strings.Contains(lower, "wa.me/") || strings.Contains(lower, "http")
+	sig.hasHandle = strings.Contains(lower, "@")
+
 	hasCJK, hasLat := false, false
-	for _, r := range s.DisplayName {
+	sepCount, runeCount := 0, 0
+	for _, r := range text {
+		runeCount++
 		if IsCJK(r) {
 			hasCJK = true
 		} else if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
 			hasLat = true
 		}
-	}
-	if hasCJK && hasLat {
-		featSet["st:mixed_cjk_latin"] = true
-	}
-
-	// Obfuscation & solicitation signals
-	lowerJoined := strings.ToLower(joined)
-	if strings.Contains(lowerJoined, "t.me/") || strings.Contains(lowerJoined, "wa.me/") || strings.Contains(lowerJoined, "http") {
-		featSet["st:has_url"] = true
-	}
-	if strings.Contains(lowerJoined, "@") {
-		featSet["st:has_handle"] = true
-	}
-	sepCount, runeCount := 0, 0
-	for _, r := range joined {
-		runeCount++
 		if r == '.' || r == '/' || r == '|' || r == '_' || r == '·' || r == '•' || r == '-' {
 			sepCount++
 		}
 	}
-	if runeCount >= 10 && float64(sepCount)/float64(runeCount) >= 0.15 {
-		featSet["st:high_sep_density"] = true
+	sig.hasMixed = hasCJK && hasLat
+	sig.highSepDen = runeCount >= 10 && float64(sepCount)/float64(runeCount) >= 0.15
+	return sig
+}
+
+func extractProfileFeatureSet(s ProfileSample) map[string]bool {
+	fields := []string{
+		s.DisplayName,
+		s.Bio,
+		s.PersonalChatTitle,
+		s.PersonalChatUsername,
+		s.BusinessIntro,
+	}
+	featSet := make(map[string]bool)
+	var nonEmpty []string
+	for _, f := range fields {
+		if strings.TrimSpace(f) != "" {
+			// Tokenize each field separately so DisplayName never glues onto Bio.
+			addTextFieldFeatures(featSet, f)
+			nonEmpty = append(nonEmpty, f)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return nil
 	}
 
-	feats := make([]string, 0, len(featSet))
-	for f := range featSet {
-		feats = append(feats, f)
+	if strings.Contains(s.Bio, "@") {
+		featSet["st:bio_at"] = true
 	}
-	return feats
+	nameSig := scanTextSignals(s.DisplayName)
+	if nameSig.hasMixed {
+		featSet["st:mixed_cjk_latin"] = true
+	}
+
+	allSig := scanTextSignals(strings.Join(nonEmpty, " "))
+	if allSig.hasURL {
+		featSet["st:has_url"] = true
+	}
+	if allSig.hasHandle {
+		featSet["st:has_handle"] = true
+	}
+	if allSig.highSepDen {
+		featSet["st:high_sep_density"] = true
+	}
+	return featSet
+}
+
+// hasDisplayNameSignal reports whether a display name carries explicit solicitation
+// or obfuscation signals (URLs, handles, high separator density, or mixed CJK+Latin).
+func hasDisplayNameSignal(displayName string) bool {
+	if displayName == "" {
+		return false
+	}
+	sig := scanTextSignals(displayName)
+	return sig.hasURL || sig.hasHandle || sig.hasMixed || sig.highSepDen
 }
 
 func stripStatisticalSeparators(s string) string {
@@ -254,7 +370,7 @@ func stripStatisticalSeparators(s string) string {
 	return b.String()
 }
 
-// StatisticalProfileTrigger evaluates new/low-rep users using a DB-trained Naive Bayes classifier.
+// StatisticalProfileTrigger evaluates new/low-rep users using a DB-trained L2-regularized Logistic Regression classifier.
 type StatisticalProfileTrigger struct {
 	cfg   StatisticalProfileTriggerConfig
 	model *StatisticalProfileModel
@@ -282,14 +398,15 @@ func (t *StatisticalProfileTrigger) Evaluate(ctx *TriggerContext) (*TriggerResul
 		return &TriggerResult{Triggered: false}, nil
 	}
 
-	// Minimum-evidence gate: skip sparse name-only profiles (no bio, channel,
-	// or business intro, and short display name <= 15 runes) so structural
-	// priors like empty_username do not dominate on minimal text.
+	// Minimum-evidence gate: require either secondary profile text (bio, linked channel,
+	// or business intro) or an explicit solicitation/obfuscation signal in the display name.
+	// A plain display name alone (even >15 runes) is never enough evidence to classify as spam.
 	hasSecondaryText := strings.TrimSpace(ctx.UserBio) != "" ||
 		strings.TrimSpace(ctx.PersonalChatTitle) != "" ||
 		strings.TrimSpace(ctx.PersonalChatUsername) != "" ||
 		strings.TrimSpace(ctx.BusinessIntro) != ""
-	if !hasSecondaryText && len([]rune(strings.TrimSpace(ctx.DisplayName()))) <= 15 {
+	displayName := strings.TrimSpace(ctx.DisplayName())
+	if !hasSecondaryText && !hasDisplayNameSignal(displayName) {
 		return &TriggerResult{Triggered: false}, nil
 	}
 
@@ -301,7 +418,11 @@ func (t *StatisticalProfileTrigger) Evaluate(ctx *TriggerContext) (*TriggerResul
 		PersonalChatUsername: ctx.PersonalChatUsername,
 		BusinessIntro:        ctx.BusinessIntro,
 	}
-	prob := t.model.PredictBadProb(sample)
+	prob, topFeats := t.model.PredictBadProbWithReasons(sample, 3)
+	topStr := ""
+	if len(topFeats) > 0 {
+		topStr = " [" + strings.Join(topFeats, ", ") + "]"
+	}
 
 	banTh := t.cfg.BanThreshold
 	if banTh <= 0 {
@@ -318,7 +439,7 @@ func (t *StatisticalProfileTrigger) Evaluate(ctx *TriggerContext) (*TriggerResul
 			return &TriggerResult{
 				Triggered: false,
 				TriggerID: t.ID(),
-				Reason:    fmt.Sprintf("Shadow trigger (statistical_profile): P=%.3f", prob),
+				Reason:    fmt.Sprintf("Shadow trigger (statistical_profile): P=%.3f%s", prob, topStr),
 			}, nil
 		}
 		return &TriggerResult{Triggered: false}, nil
@@ -329,7 +450,7 @@ func (t *StatisticalProfileTrigger) Evaluate(ctx *TriggerContext) (*TriggerResul
 		if penalty < 50 {
 			penalty = 50
 		}
-		reason := fmt.Sprintf("Detection trigger (statistical_profile): High-ID new user profile classified as spam (P=%.3f >= %.2f)", prob, banTh)
+		reason := fmt.Sprintf("Detection trigger (statistical_profile): High-ID new user profile classified as spam (P=%.3f >= %.2f)%s", prob, banTh, topStr)
 		return &TriggerResult{
 			Triggered: true,
 			TriggerID: t.ID(),
@@ -344,7 +465,7 @@ func (t *StatisticalProfileTrigger) Evaluate(ctx *TriggerContext) (*TriggerResul
 	}
 
 	if prob >= flagTh {
-		reason := fmt.Sprintf("Detection trigger (statistical_profile): High-ID new user profile flagged as suspicious (P=%.3f >= %.2f)", prob, flagTh)
+		reason := fmt.Sprintf("Detection trigger (statistical_profile): High-ID new user profile flagged as suspicious (P=%.3f >= %.2f)%s", prob, flagTh, topStr)
 		return &TriggerResult{
 			Triggered: true,
 			TriggerID: t.ID(),

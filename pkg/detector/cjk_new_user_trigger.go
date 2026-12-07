@@ -171,7 +171,7 @@ func containsScript(text string, matchRune func(rune) bool, minChars int, minRat
 	scriptCount := 0
 	totalRunes := 0
 	for _, r := range text {
-		if unicode.IsSpace(r) {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
 			continue
 		}
 		totalRunes++

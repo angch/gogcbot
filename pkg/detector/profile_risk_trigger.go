@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/angch/gogcbot/pkg/db"
 )
@@ -157,7 +158,8 @@ func (t *ProfileRiskTrigger) NeedsPhotoAnalysis(ctx *TriggerContext) bool {
 	if flagThreshold <= 0 {
 		flagThreshold = 30
 	}
-	const maxPhotoScore = 25
+	// Visual risk contributes up to +25, while a bad-photo hash match adds +50 (up to +75 total).
+	const maxPhotoScore = 75
 	return preScore < banThreshold && preScore+maxPhotoScore >= flagThreshold
 }
 
@@ -247,7 +249,11 @@ func containsDomainToken(lowerText, token string) bool {
 			return false
 		}
 		actual := start + idx
-		if actual == 0 || !unicode.IsLetter(rune(lowerText[actual-1])) {
+		if actual == 0 {
+			return true
+		}
+		prevRune, _ := utf8.DecodeLastRuneInString(lowerText[:actual])
+		if !unicode.IsLetter(prevRune) {
 			return true
 		}
 		start = actual + len(token)
@@ -262,9 +268,17 @@ func containsWord(lowerText, word string) bool {
 			return false
 		}
 		actual := start + idx
-		leftOK := actual == 0 || !unicode.IsLetter(rune(lowerText[actual-1]))
+		leftOK := actual == 0
+		if !leftOK {
+			prevRune, _ := utf8.DecodeLastRuneInString(lowerText[:actual])
+			leftOK = !unicode.IsLetter(prevRune)
+		}
 		end := actual + len(word)
-		rightOK := end >= len(lowerText) || !unicode.IsLetter(rune(lowerText[end]))
+		rightOK := end >= len(lowerText)
+		if !rightOK {
+			nextRune, _ := utf8.DecodeRuneInString(lowerText[end:])
+			rightOK = !unicode.IsLetter(nextRune)
+		}
 		if leftOK && rightOK {
 			return true
 		}

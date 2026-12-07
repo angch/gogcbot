@@ -20,7 +20,7 @@ func TestStatisticalProfileTrigger_Evaluate(t *testing.T) {
 		{Username: "", DisplayName: "专业代理团队", Bio: "稳定渠道 秒到账联系 @team6666", IsBad: true},
 	}
 
-	model := TrainStatisticalProfileModel(samples, 2, 1.0)
+	model := TrainStatisticalProfileModel(samples, 2)
 	if model == nil {
 		t.Fatal("expected non-nil trained model")
 	}
@@ -74,15 +74,23 @@ func TestStatisticalProfileTrigger_Evaluate(t *testing.T) {
 		t.Errorf("expected clean developer profile not to trigger, got %+v", goodRes)
 	}
 
-	// Sparse name-only profile (no bio/channel/intro and <= 15 runes) must be skipped
-	sparseRes, err := trig.Evaluate(&TriggerContext{
-		IsNewUser: true,
-		User:      &db.User{UserID: 8000000003, FirstName: "Jordyn", LastName: "Zieme", Reputation: 0},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sparseRes.Triggered {
-		t.Errorf("expected sparse name-only profile to be skipped by minimum-evidence gate, got %+v", sparseRes)
+	// Sparse name-only profiles (even >15 runes, no bio/channel/intro or solicitation signal) must be skipped
+	for _, tc := range []struct {
+		first string
+		last  string
+	}{
+		{first: "Jordyn", last: "Zieme"},
+		{first: "Christopher", last: "Anderson"},
+	} {
+		sparseRes, err := trig.Evaluate(&TriggerContext{
+			IsNewUser: true,
+			User:      &db.User{UserID: 8000000003, FirstName: tc.first, LastName: tc.last, Reputation: 0},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error for %s %s: %v", tc.first, tc.last, err)
+		}
+		if sparseRes.Triggered {
+			t.Errorf("expected plain name-only profile %q %q to be skipped by minimum-evidence gate, got %+v", tc.first, tc.last, sparseRes)
+		}
 	}
 }

@@ -173,17 +173,30 @@ func UsernameAnomalyScore(username string) int {
 	return score
 }
 
-// hasConsecutiveUpper returns true if s contains at least two adjacent uppercase ASCII letters.
+// hasConsecutiveUpper returns true if s contains at least two adjacent uppercase ASCII letters
+// inside a mixed-case segment (underscore-delimited all-caps acronyms like "AI_Engineer" are excluded).
 func hasConsecutiveUpper(s string) bool {
-	prevUpper := false
-	for _, r := range s {
-		if r >= 'A' && r <= 'Z' {
-			if prevUpper {
-				return true
+	for _, seg := range strings.Split(s, "_") {
+		segHasLower := false
+		for _, r := range seg {
+			if r >= 'a' && r <= 'z' {
+				segHasLower = true
+				break
 			}
-			prevUpper = true
-		} else {
-			prevUpper = false
+		}
+		if !segHasLower {
+			continue
+		}
+		prevUpper := false
+		for _, r := range seg {
+			if r >= 'A' && r <= 'Z' {
+				if prevUpper {
+					return true
+				}
+				prevUpper = true
+			} else {
+				prevUpper = false
+			}
 		}
 	}
 	return false

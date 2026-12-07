@@ -117,7 +117,10 @@ func (t *CustomStickerTrigger) checkCustomSticker(ctx *TriggerContext) (bool, st
 		}
 	}
 
-	// 2. Fallback to message text format (e.g. from DB replay or tests: "[Sticker 👍]" or "[Sticker]")
+	// 2. Fallback to message text format (only when RawMessage == nil, e.g. DB replay or tests)
+	if ctx.RawMessage != nil {
+		return false, ""
+	}
 	textToCheck := ctx.Text
 	if textToCheck == "" && ctx.Message != nil {
 		textToCheck = ctx.Message.Text

@@ -2,6 +2,7 @@ package detector
 
 import (
 	"fmt"
+	"log"
 	"sync"
 )
 
@@ -85,6 +86,8 @@ func evaluateTriggerList(triggers []Trigger, ctx *TriggerContext) ([]*TriggerRes
 				res.TriggerID = t.ID()
 			}
 			results = append(results, res)
+		} else if res != nil && res.Reason != "" {
+			log.Printf("[Detector] %s", res.Reason)
 		}
 	}
 	return results, nil

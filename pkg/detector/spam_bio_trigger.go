@@ -72,7 +72,7 @@ func (t *NewUserSpamBioTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, e
 		matched = append(matched, fmt.Sprintf("spammy_channel_username:@%s", cleanHandle))
 	}
 
-	for _, handle := range extractBioMentions(ctx.UserBio) {
+	for _, handle := range extractBioMentions(ctx.UserBio + " " + ctx.BusinessIntro) {
 		if db.IsSpammyUsername(handle) {
 			matched = append(matched, fmt.Sprintf("spammy_bio_username:@%s", handle))
 		}
@@ -127,7 +127,7 @@ func extractBioMentions(text string) []string {
 		}
 		if i > 0 {
 			prev := text[i-1]
-			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' || prev == '.' {
+			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' || prev == '.' || prev == '-' || prev == '+' {
 				continue
 			}
 		}
@@ -138,6 +138,14 @@ func extractBioMentions(text string) []string {
 				j++
 			} else {
 				break
+			}
+		}
+		// Skip email domains like "@office365.com" where the handle is immediately followed by ".<letters>".
+		if j+1 < len(text) && text[j] == '.' {
+			next := text[j+1]
+			if (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') {
+				i = j
+				continue
 			}
 		}
 		if j-i-1 >= 4 {

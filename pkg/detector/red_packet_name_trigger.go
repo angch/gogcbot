@@ -134,10 +134,13 @@ func (t *RedPacketNameTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, er
 // RedPacketEmoji is the Unicode string for the red envelope / red packet emoji ("🧧", U+1F9E7).
 const RedPacketEmoji = "🧧"
 
-// HasRedPacketSuffix returns true if the full name, first name, or last name ends with "🧧".
+// HasRedPacketSuffix returns true if the full name, first name, or last name ends with "🧧"
+// (ignoring trailing whitespace, punctuation, and invisible format/variation characters).
 func HasRedPacketSuffix(fullName, firstName, lastName string) bool {
 	checkEnding := func(s string) bool {
-		s = strings.TrimSpace(s)
+		s = strings.TrimRightFunc(s, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Mn, r) || r == '\uFE0E' || r == '\uFE0F'
+		})
 		return strings.HasSuffix(s, RedPacketEmoji)
 	}
 
@@ -220,11 +223,10 @@ func IsMixedCapsUsername(username string, minLen int) bool {
 		return false
 	}
 
-	// Mixed caps condition:
-	// 1) Has 2 or more case transitions (e.g. cbzbQ...uHNkJZ, aBcDe, AbCdE), OR
-	// 2) Has 3+ upper and 3+ lower (e.g. cbzbQFLO), OR
-	// 3) Significant balanced ratio of upper and lower letters (each >= 25% of total letters)
-	if transitions >= 2 || (upperCount >= 3 && lowerCount >= 3) ||
+	// Mixed caps condition: require high transition density (>= 4, or >= 3 when not
+	// simple 2-word PascalCase like LiWei/JohnDoe), or balanced upper/lower with >= 3 of each.
+	if transitions >= 4 || (transitions >= 3 && !(clean[0] >= 'A' && clean[0] <= 'Z' && upperCount == 2)) ||
+		(upperCount >= 3 && lowerCount >= 3) ||
 		(float64(upperCount)/float64(totalLetters) >= 0.25 && float64(lowerCount)/float64(totalLetters) >= 0.25) {
 		return true
 	}
