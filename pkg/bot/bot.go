@@ -29,7 +29,8 @@ type Bot struct {
 	detector             *detector.Detector
 	botUser              tgbotapi.User
 	mu                   sync.RWMutex
-	stopChan             chan struct{}
+	httpClient           *http.Client
+	lifecycleCtx         context.Context
 	mockChatMemberFunc   func(config tgbotapi.GetChatMemberConfig) (tgbotapi.ChatMember, error)
 	mockSendFunc         func(c tgbotapi.Chattable) (tgbotapi.Message, error)
 	mockRequestFunc      func(c tgbotapi.Chattable) (*tgbotapi.APIResponse, error)
@@ -104,8 +105,11 @@ func NewBot(cfg *config.Config, database *db.DB) (*Bot, error) {
 		}
 	}
 
-	if err != nil || api == nil {
+	if err != nil {
 		return nil, fmt.Errorf("failed to authenticate Telegram Bot API after %d attempts: %w\n-> Action: Check your Telegram Bot Token with @BotFather and ensure active internet connectivity", maxLoginRetries, err)
+	}
+	if api == nil {
+		return nil, fmt.Errorf("failed to authenticate Telegram Bot API after %d attempts: nil API client", maxLoginRetries)
 	}
 
 	// Enable debug mode for tgbotapi to log raw HTTP Telegram API calls & responses
@@ -129,14 +133,14 @@ func NewBot(cfg *config.Config, database *db.DB) (*Bot, error) {
 	}
 
 	b := &Bot{
-		cfg:      cfg,
-		cfgPath:  "config.yaml",
-		db:       database,
-		api:      api,
-		cleaner:  rc,
-		detector: det,
-		botUser:  api.Self,
-		stopChan: make(chan struct{}),
+		cfg:        cfg,
+		cfgPath:    "config.yaml",
+		db:         database,
+		api:        api,
+		cleaner:    rc,
+		detector:   det,
+		botUser:    api.Self,
+		httpClient: &http.Client{Timeout: 10 * time.Second},
 	}
 
 	return b, nil
@@ -265,8 +269,12 @@ func (b *Bot) DownloadProfilePhoto(profile *db.UserProfile) ([]byte, error) {
 		return nil, fmt.Errorf("failed to get direct URL for file %s: %w", fileID, err)
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(directURL)
+	client := b.getHTTPClient()
+	req, err := http.NewRequestWithContext(b.getLifecycleCtx(), http.MethodGet, directURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create profile photo request: %w", err)
+	}
+	resp, err := client.Do(req)
 	if err != nil || resp == nil {
 		return nil, fmt.Errorf("failed to download profile photo: %w", err)
 	}
@@ -804,6 +812,10 @@ func (b *Bot) SaveConfig() error {
 }
 
 func (b *Bot) Start(ctx context.Context) error {
+	b.mu.Lock()
+	b.lifecycleCtx = ctx
+	b.mu.Unlock()
+
 	// Start background retention cleaner
 	go b.cleaner.Start(ctx)
 	// Start background sleeper/delayed-profile-edit rescan loop
@@ -854,12 +866,44 @@ func (b *Bot) BotUser() tgbotapi.User {
 }
 
 func (b *Bot) Detector() *detector.Detector {
+	b.mu.RLock()
+	det := b.detector
+	b.mu.RUnlock()
+	if det != nil {
+		return det
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.detector == nil {
 		b.detector = BuildDetector(b.cfg, b.db)
 	}
 	return b.detector
+}
+
+func (b *Bot) getHTTPClient() *http.Client {
+	b.mu.RLock()
+	c := b.httpClient
+	b.mu.RUnlock()
+	if c != nil {
+		return c
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.httpClient == nil {
+		b.httpClient = &http.Client{Timeout: 10 * time.Second}
+	}
+	return b.httpClient
+}
+
+func (b *Bot) getLifecycleCtx() context.Context {
+	b.mu.RLock()
+	ctx := b.lifecycleCtx
+	b.mu.RUnlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 // RefreshDetector rebuilds the detector pipeline (retraining statistical_profile from DB).

@@ -402,8 +402,15 @@ func (b *Bot) ScheduleBanRecheck(chatID int64, userID int64, delay time.Duration
 	if chatID >= 0 {
 		return
 	}
+	ctx := b.getLifecycleCtx()
 	go func() {
-		time.Sleep(delay)
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
 
 		user, err := b.db.GetUserByID(userID)
 		if err != nil || user == nil || !user.IsBanned {

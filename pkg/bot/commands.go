@@ -227,7 +227,9 @@ func (b *Bot) cmdSetSuperAdmin(msg *tgbotapi.Message, user *db.User, isSuperAdmi
 		b.replyText(msg, fmt.Sprintf("❌ Super Admin is already set to user ID `%d`.", b.cfg.SuperAdminID))
 		return
 	}
+	b.mu.Lock()
 	b.cfg.SuperAdminID = user.UserID
+	b.mu.Unlock()
 	_ = b.db.SetReputation(user.UserID, 100, "Promoted to Super Admin", user.UserID)
 	user.Reputation = 100
 	if err := b.SaveConfig(); err != nil {
@@ -246,7 +248,9 @@ func (b *Bot) cmdSetModGroup(msg *tgbotapi.Message, user *db.User, isSuperAdmin 
 		b.replyText(msg, "❌ This command must be executed inside the target Private Moderation Group.")
 		return
 	}
+	b.mu.Lock()
 	b.cfg.ModerationGroupID = msg.Chat.ID
+	b.mu.Unlock()
 	if err := b.SaveConfig(); err != nil {
 		b.replyText(msg, fmt.Sprintf("⚠️ Moderation Group set, but saving config file failed: %v", err))
 	}
@@ -613,11 +617,11 @@ func (b *Bot) cmdBackfillProfiles(msg *tgbotapi.Message, args string, isAuthoriz
 	b.replyText(msg, fmt.Sprintf("⏳ Starting Telegram profile backfill for `%d` users (Force: `%t`)... Running in background.", userCount, force))
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithTimeout(b.getLifecycleCtx(), 30*time.Minute)
 		defer cancel()
 
 		success, failed, err := b.BackfillUserProfiles(ctx, 100*time.Millisecond, force, nil)
-		if err != nil && err != context.Canceled {
+		if err != nil && !errors.Is(err, context.Canceled) {
 			b.replyText(msg, fmt.Sprintf("⚠️ Profile backfill finished with error: %v (Success: `%d`, Failed: `%d`)", err, success, failed))
 			return
 		}
@@ -706,11 +710,11 @@ func (b *Bot) cmdRescanUsers(msg *tgbotapi.Message, args string, isAuthorized bo
 	b.replyText(msg, fmt.Sprintf("🔍 **Starting user rescan** for `%d` candidate users%s...\n• Max Reputation: `%d`\n• Scan Age Threshold: `>%d hours` (Force: `%t`)\n\nRunning in background. Summary will be reported when finished.", len(candidates), modeStr, opts.MaxReputation, opts.Hours, opts.Force))
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+		ctx, cancel := context.WithTimeout(b.getLifecycleCtx(), 45*time.Minute)
 		defer cancel()
 
 		res, err := b.RescanLowRepUsers(ctx, opts, nil)
-		if err != nil && err != context.Canceled {
+		if err != nil && !errors.Is(err, context.Canceled) {
 			b.replyText(msg, fmt.Sprintf("⚠️ User rescan encountered an error: %v", err))
 			return
 		}
@@ -874,11 +878,11 @@ func (b *Bot) cmdBanCheck(msg *tgbotapi.Message, args string, isAuthorized bool)
 		defer b.FinishBanCheck()
 
 		timeout := time.Duration(totalChecks*3)*time.Second + 10*time.Minute
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(b.getLifecycleCtx(), timeout)
 		defer cancel()
 
 		res, err := b.CheckBannedUsersAcrossGroups(ctx, opts, nil)
-		if err != nil && err != context.Canceled {
+		if err != nil && !errors.Is(err, context.Canceled) {
 			b.replyText(msg, fmt.Sprintf("⚠️ Ban check encountered an error: %v", err))
 			return
 		}
@@ -1100,7 +1104,10 @@ func (b *Bot) cmdUnban(msg *tgbotapi.Message, args string, isAuthorized bool) {
 		b.replyText(msg, "Usage: `/unban <user_id|@username>`")
 		return
 	}
-	_ = b.UnbanUserAcrossAllGroups(targetUser.UserID, msg.Chat.ID)
+	if err := b.UnbanUserAcrossAllGroups(targetUser.UserID, msg.Chat.ID); err != nil {
+		b.replyText(msg, fmt.Sprintf("⚠️ Unban completed with errors for @%s: %v", targetUser.Username, err))
+		return
+	}
 	if targetUser.Username != "" {
 		_ = b.db.RemoveBannedUsername(targetUser.Username)
 	}

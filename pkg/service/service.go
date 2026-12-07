@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/angch/gogcbot/pkg/bot"
 	"github.com/angch/gogcbot/pkg/config"
@@ -15,9 +16,11 @@ import (
 
 type BotProgram struct {
 	CfgFile string
+	mu      sync.Mutex
 	cancel  context.CancelFunc
 	bot     *bot.Bot
 	db      *db.DB
+	done    chan struct{}
 }
 
 func NewBotProgram(cfgFile string) *BotProgram {
@@ -26,14 +29,9 @@ func NewBotProgram(cfgFile string) *BotProgram {
 
 func (p *BotProgram) Start(s service.Service) error {
 	log.Println("[Service] Starting GoGCBot service program...")
-	go p.run()
-	return nil
-}
-
-func (p *BotProgram) run() {
 	cfg, err := config.LoadConfig(p.CfgFile)
 	if err != nil {
-		log.Fatalf("[Service] Failed to load config (%s): %v", p.CfgFile, err)
+		return fmt.Errorf("failed to load config (%s): %w", p.CfgFile, err)
 	}
 
 	dbPath := cfg.DBPath
@@ -43,36 +41,56 @@ func (p *BotProgram) run() {
 
 	database, err := db.OpenDB(dbPath)
 	if err != nil {
-		log.Fatalf("[Service] Failed to open database (%s): %v", dbPath, err)
+		return fmt.Errorf("failed to open database (%s): %w", dbPath, err)
 	}
-	p.db = database
 
 	if err := database.AutoMigrate(); err != nil {
-		log.Fatalf("[Service] Database auto-migration failed (%s): %v", dbPath, err)
+		_ = database.Close()
+		return fmt.Errorf("database auto-migration failed (%s): %w", dbPath, err)
 	}
 
 	b, err := bot.NewBot(cfg, database)
 	if err != nil {
-		log.Fatalf("[Service] Failed to initialize bot: %v", err)
+		_ = database.Close()
+		return fmt.Errorf("failed to initialize bot: %w", err)
 	}
 	b.SetCfgPath(p.CfgFile)
-	p.bot = b
 
 	ctx, cancel := context.WithCancel(context.Background())
-	p.cancel = cancel
+	done := make(chan struct{})
 
-	if err := b.Start(ctx); err != nil {
-		log.Printf("[Service] Bot engine stopped: %v", err)
-	}
+	p.mu.Lock()
+	p.db = database
+	p.bot = b
+	p.cancel = cancel
+	p.done = done
+	p.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		if err := b.Start(ctx); err != nil {
+			log.Printf("[Service] Bot engine stopped: %v", err)
+		}
+	}()
+	return nil
 }
 
 func (p *BotProgram) Stop(s service.Service) error {
 	log.Println("[Service] Stopping GoGCBot service program...")
-	if p.cancel != nil {
-		p.cancel()
+	p.mu.Lock()
+	cancel := p.cancel
+	database := p.db
+	done := p.done
+	p.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
-	if p.db != nil {
-		p.db.Close()
+	if done != nil {
+		<-done
+	}
+	if database != nil {
+		return database.Close()
 	}
 	return nil
 }

@@ -131,8 +131,15 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 			return
 		}
 
-		newRep, _ := b.db.AdjustReputation(user.UserID, b.cfg.Reputation.ApproveBonus, "Approved by moderator", modUser.ID)
-		_ = b.db.ResolveFlaggedPost(flagID, "approved", modUser.ID)
+		newRep, err := b.db.AdjustReputation(user.UserID, b.cfg.Reputation.ApproveBonus, "Approved by moderator", modUser.ID)
+		if err != nil {
+			b.answerCallback(cb.ID, fmt.Sprintf("Failed to adjust reputation: %v", err), true)
+			return
+		}
+		if err := b.db.ResolveFlaggedPost(flagID, "approved", modUser.ID); err != nil {
+			b.answerCallback(cb.ID, fmt.Sprintf("Failed to resolve flag: %v", err), true)
+			return
+		}
 
 		b.answerCallback(cb.ID, "✅ Approved post & rewarded user +5 Rep!", false)
 		b.updateModCardText(cb.Message, "✅ Approved", modIdentifier, fmt.Sprintf("Approved by %s. Bonus +5 Rep awarded (New Rep: %d).", modIdentifier, newRep))
@@ -142,8 +149,15 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 			log.Printf("[Callback] Error deleting message %d in chat %d: %v", flag.GroupMessageID, flag.GroupChatID, err)
 		}
 
-		newRep, _ := b.db.AdjustReputation(user.UserID, -b.cfg.Reputation.DeletePenalty, "Post deleted by moderator", modUser.ID)
-		_ = b.db.ResolveFlaggedPost(flagID, "deleted", modUser.ID)
+		newRep, err := b.db.AdjustReputation(user.UserID, -b.cfg.Reputation.DeletePenalty, "Post deleted by moderator", modUser.ID)
+		if err != nil {
+			b.answerCallback(cb.ID, fmt.Sprintf("Failed to adjust reputation: %v", err), true)
+			return
+		}
+		if err := b.db.ResolveFlaggedPost(flagID, "deleted", modUser.ID); err != nil {
+			b.answerCallback(cb.ID, fmt.Sprintf("Failed to resolve flag: %v", err), true)
+			return
+		}
 
 		b.answerCallback(cb.ID, "🗑️ Post deleted & -10 Rep deducted.", false)
 		b.updateModCardText(cb.Message, "🗑️ Deleted", modIdentifier, fmt.Sprintf("Post deleted by %s. Deducted -10 Rep (New Rep: %d).", modIdentifier, newRep))
