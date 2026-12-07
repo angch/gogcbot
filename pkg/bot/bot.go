@@ -39,6 +39,8 @@ type Bot struct {
 	isBanCheckRunning    bool
 	adminCacheMu         sync.RWMutex
 	adminCache           map[adminCacheKey]adminCacheEntry
+	primaryMemberMu      sync.RWMutex
+	primaryMemberCache   map[adminCacheKey]adminCacheEntry
 }
 
 type adminCacheKey struct {
@@ -1083,19 +1085,73 @@ func (b *Bot) CheckSecondaryGroupAndPrimaryMembership(chatID int64, userID int64
 	}
 	isSecondary = true
 	var names []string
+	useCache := b.mockChatMemberFunc == nil && b.api != nil
 	for _, pg := range primaryGroups {
 		names = append(names, fmt.Sprintf("'%s' (%d)", pg.Title, pg.ChatID))
+		if useCache {
+			if cached, ok := b.getCachedPrimaryMember(pg.ChatID, userID); ok {
+				if cached {
+					isMemberOfPrimary = true
+					break
+				}
+				continue
+			}
+		}
 		cm, err := b.GetChatMember(tgbotapi.GetChatMemberConfig{
 			ChatConfigWithUser: tgbotapi.ChatConfigWithUser{
 				ChatID: pg.ChatID,
 				UserID: userID,
 			},
 		})
-		if err == nil && (cm.Status == "member" || cm.Status == "administrator" || cm.Status == "creator" || cm.Status == "restricted") {
+		isMem := err == nil && (cm.Status == "member" || cm.Status == "administrator" || cm.Status == "creator" || cm.Status == "restricted")
+		if useCache && err == nil {
+			b.setCachedPrimaryMember(pg.ChatID, userID, isMem)
+		}
+		if isMem {
 			isMemberOfPrimary = true
 			break
 		}
 	}
 	primaryNames = strings.Join(names, ", ")
 	return isSecondary, isMemberOfPrimary, primaryNames
+}
+
+func (b *Bot) getCachedPrimaryMember(chatID, userID int64) (bool, bool) {
+	b.primaryMemberMu.RLock()
+	defer b.primaryMemberMu.RUnlock()
+	if b.primaryMemberCache == nil {
+		return false, false
+	}
+	ent, ok := b.primaryMemberCache[adminCacheKey{chatID: chatID, userID: userID}]
+	if !ok || time.Now().After(ent.expiresAt) {
+		return false, false
+	}
+	return ent.isAdmin, true
+}
+
+func (b *Bot) setCachedPrimaryMember(chatID, userID int64, isMember bool) {
+	now := time.Now()
+	b.primaryMemberMu.Lock()
+	if b.primaryMemberCache == nil {
+		b.primaryMemberCache = make(map[adminCacheKey]adminCacheEntry)
+	} else if len(b.primaryMemberCache) > 2048 {
+		for k, v := range b.primaryMemberCache {
+			if now.After(v.expiresAt) {
+				delete(b.primaryMemberCache, k)
+			}
+		}
+	}
+	b.primaryMemberCache[adminCacheKey{chatID: chatID, userID: userID}] = adminCacheEntry{
+		isAdmin:   isMember,
+		expiresAt: now.Add(5 * time.Minute),
+	}
+	b.primaryMemberMu.Unlock()
+}
+
+func (b *Bot) invalidatePrimaryMemberCache(chatID, userID int64) {
+	b.primaryMemberMu.Lock()
+	if b.primaryMemberCache != nil {
+		delete(b.primaryMemberCache, adminCacheKey{chatID: chatID, userID: userID})
+	}
+	b.primaryMemberMu.Unlock()
 }

@@ -1626,13 +1626,20 @@ func (b *Bot) IsUserAdminInChat(chatID int64, userID int64) bool {
 	}
 	isAdmin := cm.Status == "administrator" || cm.Status == "creator"
 	if useCache {
+		now := time.Now()
 		b.adminCacheMu.Lock()
 		if b.adminCache == nil {
 			b.adminCache = make(map[adminCacheKey]adminCacheEntry)
+		} else if len(b.adminCache) > 2048 {
+			for k, v := range b.adminCache {
+				if now.After(v.expiresAt) {
+					delete(b.adminCache, k)
+				}
+			}
 		}
 		b.adminCache[adminCacheKey{chatID: chatID, userID: userID}] = adminCacheEntry{
 			isAdmin:   isAdmin,
-			expiresAt: time.Now().Add(5 * time.Minute),
+			expiresAt: now.Add(5 * time.Minute),
 		}
 		b.adminCacheMu.Unlock()
 	}

@@ -64,12 +64,69 @@ func (b *Bot) handleUpdate(update tgbotapi.Update) {
 	}
 
 	if update.ChatJoinRequest != nil {
-		cjr := update.ChatJoinRequest
-		log.Printf("[ChatJoinRequest] User %d (@%s - %s %s) requested to join chat %d (%s)",
-			cjr.From.ID, cjr.From.UserName, cjr.From.FirstName, cjr.From.LastName, cjr.Chat.ID, cjr.Chat.Title)
-		if cjr.Chat.IsGroup() || cjr.Chat.IsSuperGroup() || cjr.Chat.IsChannel() {
-			_ = b.db.SaveGroup(cjr.Chat.ID, cjr.Chat.Title, cjr.Chat.Type)
+		b.handleChatJoinRequest(update.ChatJoinRequest)
+		return
+	}
+}
+
+func (b *Bot) handleChatJoinRequest(cjr *tgbotapi.ChatJoinRequest) {
+	if cjr == nil {
+		return
+	}
+	log.Printf("[ChatJoinRequest] User %d (@%s - %s %s) requested to join chat %d (%s)",
+		cjr.From.ID, cjr.From.UserName, cjr.From.FirstName, cjr.From.LastName, cjr.Chat.ID, cjr.Chat.Title)
+	if cjr.Chat.IsGroup() || cjr.Chat.IsSuperGroup() || cjr.Chat.IsChannel() {
+		_ = b.db.SaveGroup(cjr.Chat.ID, cjr.Chat.Title, cjr.Chat.Type)
+	}
+	if b.cfg.ModerationGroupID != 0 && cjr.Chat.ID == b.cfg.ModerationGroupID {
+		return
+	}
+
+	user, _, err := b.db.GetOrCreateUser(cjr.From.ID, cjr.From.UserName, cjr.From.FirstName, cjr.From.LastName, b.cfg.Reputation.DefaultInitial)
+	if err != nil || user == nil {
+		return
+	}
+	if user.Reputation >= 100 || user.IsAdmin || (b.cfg.SuperAdminID != 0 && user.UserID == b.cfg.SuperAdminID) {
+		return
+	}
+	if b.checkAndEnforceBanList(cjr.Chat.ID, &cjr.From, user, nil, "", true) {
+		_, _ = b.Request(tgbotapi.DeclineChatJoinRequest{
+			ChatConfig: tgbotapi.ChatConfig{ChatID: cjr.Chat.ID},
+			UserID:     cjr.From.ID,
+		})
+		return
+	}
+	profile, _ := b.FetchUserProfile(user.UserID)
+	results, err := b.EvaluateUserContext(user, profile, cjr.Chat.ID, cjr.Chat.Title, true, 0)
+	if err != nil {
+		return
+	}
+	for _, res := range results {
+		if res == nil || !res.Triggered {
+			continue
 		}
+		hasBan := false
+		for _, act := range res.Actions {
+			if act.Type == detector.ActionBanUser {
+				hasBan = true
+				break
+			}
+		}
+		if !hasBan {
+			continue
+		}
+		log.Printf("[ChatJoinRequest] Declining & banning user %d (@%s) before entry (rule: %s)", user.UserID, user.Username, res.TriggerID)
+		_, _ = b.Request(tgbotapi.DeclineChatJoinRequest{
+			ChatConfig: tgbotapi.ChatConfig{ChatID: cjr.Chat.ID},
+			UserID:     cjr.From.ID,
+		})
+		alertMsg := &db.Message{
+			ChatID:    cjr.Chat.ID,
+			UserID:    user.UserID,
+			Text:      FormatUserTriggerAlertSnippet(res.TriggerID, user, profile),
+			CreatedAt: time.Now(),
+		}
+		b.ExecuteActions(cjr.Chat.ID, user, alertMsg, res.Actions)
 		return
 	}
 }
@@ -81,6 +138,7 @@ func (b *Bot) handleChatMemberUpdate(cmu *tgbotapi.ChatMemberUpdated) {
 	userID := cmu.NewChatMember.User.ID
 	chatID := cmu.Chat.ID
 	b.invalidateAdminCache(chatID, userID)
+	b.invalidatePrimaryMemberCache(chatID, userID)
 
 	if cmu.Chat.IsGroup() || cmu.Chat.IsSuperGroup() || cmu.Chat.IsChannel() {
 		_ = b.db.SaveGroup(cmu.Chat.ID, cmu.Chat.Title, cmu.Chat.Type)
