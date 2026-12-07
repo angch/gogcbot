@@ -1073,77 +1073,25 @@ func (b *Bot) RescanLowRepUsers(ctx context.Context, opts RescanOptions, progres
 		default:
 		}
 
-		userCopy := u
-
-		var profile *db.UserProfile
-		var errFetch error
-		if opts.CachedOnly {
-			profile, errFetch = b.db.GetUserProfile(userCopy.UserID)
-		} else {
-			// 1. Fetch fresh profile from Telegram API (updates user_profiles table)
-			profile, errFetch = b.FetchUserProfile(userCopy.UserID)
-			if errFetch != nil && profile == nil {
-				res.ErrorCount++
-				if progressCb != nil {
-					progressCb(i+1, len(users), &userCopy, nil, "", "", errFetch)
-				}
-				continue
+		userCopy, profile, triggeredRes, triggeredChatID, errFetch := b.evaluateRescanCandidate(u, opts.CachedOnly, 50)
+		if errFetch != nil {
+			res.ErrorCount++
+			if progressCb != nil {
+				progressCb(i+1, len(users), userCopy, nil, "", "", errFetch)
 			}
+			continue
 		}
 
 		res.ScannedCount++
-
-		// Sync latest names from Telegram profile to users table
-		if profile != nil {
-			userCopy.Username = profile.Username
-			userCopy.FirstName = profile.FirstName
-			userCopy.LastName = profile.LastName
-			_ = b.db.UpdateUserName(userCopy.UserID, userCopy.Username, userCopy.FirstName, userCopy.LastName)
-		}
-
-		// 2. Evaluate Triggers
-		triggeredRule := ""
-		reason := ""
-		var triggeredRes *detector.TriggerResult
-
-		msgCount, _ := b.db.GetUserMessageCount(userCopy.UserID)
-
-		// Check against recorded join groups (or chatID 0 if none)
-		userJoins, _ := b.db.GetUserJoins(userCopy.UserID, 50)
-		checkedChats := make(map[int64]string)
-		for _, uj := range userJoins {
-			if uj.ChatID != 0 {
-				checkedChats[uj.ChatID] = uj.ChatTitle
-			}
-		}
-		if len(checkedChats) == 0 {
-			checkedChats[0] = ""
-		}
-
-		var triggeredChatID int64
-		for cID, cTitle := range checkedChats {
-			results, _ := b.EvaluateUserContext(&userCopy, profile, cID, cTitle, true, msgCount)
-			for _, r := range results {
-				if r != nil && r.Triggered {
-					triggeredRes = r
-					triggeredRule = r.TriggerID
-					reason = r.Reason
-					triggeredChatID = cID
-					break
-				}
-			}
-			if triggeredRes != nil {
-				break
-			}
-		}
-
-		// 3. Take Action if Triggered
+		triggeredRule, reason := "", ""
 		if triggeredRes != nil {
+			triggeredRule = triggeredRes.TriggerID
+			reason = triggeredRes.Reason
 			res.BannedCount++
 			log.Printf("[Rescan Trigger] Rule '%s' fired for user %d (@%s): %s", triggeredRule, userCopy.UserID, userCopy.Username, reason)
 
 			res.Matches = append(res.Matches, RescanMatch{
-				User:          userCopy,
+				User:          *userCopy,
 				Profile:       profile,
 				TriggeredRule: triggeredRule,
 				Reason:        reason,
@@ -1156,10 +1104,10 @@ func (b *Bot) RescanLowRepUsers(ctx context.Context, opts RescanOptions, progres
 					ChatID:    triggeredChatID,
 					MessageID: 0,
 					UserID:    userCopy.UserID,
-					Text:      FormatUserTriggerAlertSnippet(triggeredRule, &userCopy, profile),
+					Text:      FormatUserTriggerAlertSnippet(triggeredRule, userCopy, profile),
 					CreatedAt: time.Now(),
 				}
-				b.ExecuteActions(triggeredChatID, &userCopy, alertMsg, triggeredRes.Actions)
+				b.ExecuteActions(triggeredChatID, userCopy, alertMsg, triggeredRes.Actions)
 			}
 		} else {
 			res.CleanCount++
@@ -1167,7 +1115,7 @@ func (b *Bot) RescanLowRepUsers(ctx context.Context, opts RescanOptions, progres
 		}
 
 		if progressCb != nil {
-			progressCb(i+1, len(users), &userCopy, profile, triggeredRule, reason, nil)
+			progressCb(i+1, len(users), userCopy, profile, triggeredRule, reason, nil)
 		}
 
 		if !opts.CachedOnly && i < len(users)-1 {
@@ -1241,55 +1189,19 @@ func (b *Bot) RunSleeperProfileRescan(ctx context.Context, now time.Time) (*Resc
 		default:
 		}
 
-		userCopy := u
-		profile, errFetch := b.FetchUserProfile(userCopy.UserID)
-		if errFetch != nil && profile == nil {
+		userCopy, profile, triggeredRes, triggeredChatID, errFetch := b.evaluateRescanCandidate(u, false, 20)
+		if errFetch != nil {
 			res.ErrorCount++
 			continue
 		}
 		res.ScannedCount++
-
-		if profile != nil {
-			userCopy.Username = profile.Username
-			userCopy.FirstName = profile.FirstName
-			userCopy.LastName = profile.LastName
-			_ = b.db.UpdateUserName(userCopy.UserID, userCopy.Username, userCopy.FirstName, userCopy.LastName)
-		}
-
-		msgCount, _ := b.db.GetUserMessageCount(userCopy.UserID)
-		userJoins, _ := b.db.GetUserJoins(userCopy.UserID, 20)
-		checkedChats := make(map[int64]string)
-		for _, uj := range userJoins {
-			if uj.ChatID != 0 {
-				checkedChats[uj.ChatID] = uj.ChatTitle
-			}
-		}
-		if len(checkedChats) == 0 {
-			checkedChats[0] = ""
-		}
-
-		var triggeredRes *detector.TriggerResult
-		var triggeredChatID int64
-		for cID, cTitle := range checkedChats {
-			results, _ := b.EvaluateUserContext(&userCopy, profile, cID, cTitle, true, msgCount)
-			for _, r := range results {
-				if r != nil && r.Triggered {
-					triggeredRes = r
-					triggeredChatID = cID
-					break
-				}
-			}
-			if triggeredRes != nil {
-				break
-			}
-		}
 
 		if triggeredRes != nil {
 			res.BannedCount++
 			log.Printf("[Sleeper Rescan Trigger] Rule '%s' fired for user %d (@%s): %s",
 				triggeredRes.TriggerID, userCopy.UserID, userCopy.Username, triggeredRes.Reason)
 			res.Matches = append(res.Matches, RescanMatch{
-				User:          userCopy,
+				User:          *userCopy,
 				Profile:       profile,
 				TriggeredRule: triggeredRes.TriggerID,
 				Reason:        triggeredRes.Reason,
@@ -1300,10 +1212,10 @@ func (b *Bot) RunSleeperProfileRescan(ctx context.Context, now time.Time) (*Resc
 				ChatID:    triggeredChatID,
 				MessageID: 0,
 				UserID:    userCopy.UserID,
-				Text:      FormatUserTriggerAlertSnippet(triggeredRes.TriggerID, &userCopy, profile),
+				Text:      FormatUserTriggerAlertSnippet(triggeredRes.TriggerID, userCopy, profile),
 				CreatedAt: time.Now(),
 			}
-			b.ExecuteActions(triggeredChatID, &userCopy, alertMsg, triggeredRes.Actions)
+			b.ExecuteActions(triggeredChatID, userCopy, alertMsg, triggeredRes.Actions)
 		} else {
 			res.CleanCount++
 		}
@@ -1317,6 +1229,49 @@ func (b *Bot) RunSleeperProfileRescan(ctx context.Context, now time.Time) (*Resc
 		}
 	}
 	return res, nil
+}
+
+func (b *Bot) evaluateRescanCandidate(u db.User, cachedOnly bool, maxJoins int) (*db.User, *db.UserProfile, *detector.TriggerResult, int64, error) {
+	userCopy := u
+	var profile *db.UserProfile
+	var errFetch error
+	if cachedOnly {
+		profile, _ = b.db.GetUserProfile(userCopy.UserID)
+	} else {
+		profile, errFetch = b.FetchUserProfile(userCopy.UserID)
+		if errFetch != nil && profile == nil {
+			return &userCopy, nil, nil, 0, errFetch
+		}
+	}
+
+	if profile != nil {
+		userCopy.Username = profile.Username
+		userCopy.FirstName = profile.FirstName
+		userCopy.LastName = profile.LastName
+		_ = b.db.UpdateUserName(userCopy.UserID, userCopy.Username, userCopy.FirstName, userCopy.LastName)
+	}
+
+	msgCount, _ := b.db.GetUserMessageCount(userCopy.UserID)
+	userJoins, _ := b.db.GetUserJoins(userCopy.UserID, maxJoins)
+	checkedChats := make(map[int64]string)
+	for _, uj := range userJoins {
+		if uj.ChatID != 0 {
+			checkedChats[uj.ChatID] = uj.ChatTitle
+		}
+	}
+	if len(checkedChats) == 0 {
+		checkedChats[0] = ""
+	}
+
+	for cID, cTitle := range checkedChats {
+		results, _ := b.EvaluateUserContext(&userCopy, profile, cID, cTitle, true, msgCount)
+		for _, r := range results {
+			if r != nil && r.Triggered {
+				return &userCopy, profile, r, cID, nil
+			}
+		}
+	}
+	return &userCopy, profile, nil, 0, nil
 }
 
 // StartJoinMessageCleanupLoop periodically removes stale join service messages (>6h old)

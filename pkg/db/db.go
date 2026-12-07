@@ -1729,64 +1729,34 @@ func (d *DB) GetRecursiveAssociatedUserIDs(rootUserID int64) ([]int64, error) {
 	if rootUserID == 0 {
 		return nil, nil
 	}
-	visited := make(map[int64]bool)
-	queue := []int64{rootUserID}
-	visited[rootUserID] = true
-
-	for len(queue) > 0 {
-		curr := queue[0]
-		queue = queue[1:]
-
-		invitees, err := d.GetInvitedUserIDs(curr)
-		if err == nil {
-			for _, id := range invitees {
-				if id != 0 && !visited[id] {
-					visited[id] = true
-					queue = append(queue, id)
-				}
-			}
-		}
-
-		inviters, err := d.GetInviterUserIDs(curr)
-		if err == nil {
-			for _, id := range inviters {
-				if id != 0 && !visited[id] {
-					visited[id] = true
-					queue = append(queue, id)
-				}
-			}
-		}
-
-		// Also check banned_usernames for users invited by curr
-		if bRows, err := d.Query(`SELECT user_id FROM banned_usernames WHERE banned_by_user_id = ? AND user_id != 0`, curr); err == nil {
-			for bRows.Next() {
-				var id int64
-				if err := bRows.Scan(&id); err == nil && id != 0 && !visited[id] {
-					visited[id] = true
-					queue = append(queue, id)
-				}
-			}
-			bRows.Close()
-		}
-
-		// And check if curr was invited in banned_usernames
-		if bRows2, err := d.Query(`SELECT banned_by_user_id FROM banned_usernames WHERE user_id = ? AND banned_by_user_id != 0`, curr); err == nil {
-			for bRows2.Next() {
-				var id int64
-				if err := bRows2.Scan(&id); err == nil && id != 0 && !visited[id] {
-					visited[id] = true
-					queue = append(queue, id)
-				}
-			}
-			bRows2.Close()
-		}
+	rows, err := d.Query(`
+		WITH RECURSIVE assoc(uid) AS (
+			SELECT ?
+			UNION
+			SELECT ui.invited_user_id FROM user_invites ui JOIN assoc a ON ui.inviter_user_id = a.uid WHERE ui.invited_user_id != 0
+			UNION
+			SELECT ui.inviter_user_id FROM user_invites ui JOIN assoc a ON ui.invited_user_id = a.uid WHERE ui.inviter_user_id != 0
+			UNION
+			SELECT bu.user_id FROM banned_usernames bu JOIN assoc a ON bu.banned_by_user_id = a.uid WHERE bu.user_id != 0
+			UNION
+			SELECT bu.banned_by_user_id FROM banned_usernames bu JOIN assoc a ON bu.user_id = a.uid WHERE bu.banned_by_user_id != 0
+		)
+		SELECT uid FROM assoc WHERE uid != 0
+	`, rootUserID)
+	if err != nil {
+		return nil, err
 	}
+	defer rows.Close()
 
-	result := make([]int64, 0, len(visited))
-	for id := range visited {
+	var result []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
 		result = append(result, id)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 // Stats
