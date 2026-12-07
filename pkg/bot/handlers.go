@@ -78,7 +78,7 @@ func (b *Bot) handleChatJoinRequest(cjr *tgbotapi.ChatJoinRequest) {
 	if cjr.Chat.IsGroup() || cjr.Chat.IsSuperGroup() || cjr.Chat.IsChannel() {
 		_ = b.db.SaveGroup(cjr.Chat.ID, cjr.Chat.Title, cjr.Chat.Type)
 	}
-	if b.cfg.ModerationGroupID != 0 && cjr.Chat.ID == b.cfg.ModerationGroupID {
+	if modGroupID := b.moderationGroupID(); modGroupID != 0 && cjr.Chat.ID == modGroupID {
 		return
 	}
 
@@ -86,7 +86,15 @@ func (b *Bot) handleChatJoinRequest(cjr *tgbotapi.ChatJoinRequest) {
 	if err != nil || user == nil {
 		return
 	}
-	if user.Reputation >= 100 || user.IsAdmin || (b.cfg.SuperAdminID != 0 && user.UserID == b.cfg.SuperAdminID) {
+	if user.Reputation >= 100 || user.IsAdmin || (b.superAdminID() != 0 && user.UserID == b.superAdminID()) {
+		return
+	}
+	if user.IsBanned {
+		log.Printf("[ChatJoinRequest] Declining join request from banned user %d (@%s) in chat %d", cjr.From.ID, cjr.From.UserName, cjr.Chat.ID)
+		_, _ = b.Request(tgbotapi.DeclineChatJoinRequest{
+			ChatConfig: tgbotapi.ChatConfig{ChatID: cjr.Chat.ID},
+			UserID:     cjr.From.ID,
+		})
 		return
 	}
 	if b.checkAndEnforceBanList(cjr.Chat.ID, &cjr.From, user, nil, "", true) {
@@ -139,6 +147,8 @@ func (b *Bot) handleChatMemberUpdate(cmu *tgbotapi.ChatMemberUpdated) {
 	chatID := cmu.Chat.ID
 	b.invalidateAdminCache(chatID, userID)
 	b.invalidatePrimaryMemberCache(chatID, userID)
+	b.modGroupCache.invalidate(chatID, userID)
+	b.mentionMemberCache.invalidate(chatID, userID)
 
 	if cmu.Chat.IsGroup() || cmu.Chat.IsSuperGroup() || cmu.Chat.IsChannel() {
 		_ = b.db.SaveGroup(cmu.Chat.ID, cmu.Chat.Title, cmu.Chat.Type)
@@ -173,9 +183,9 @@ func (b *Bot) handleChatMemberUpdate(cmu *tgbotapi.ChatMemberUpdated) {
 		return
 	}
 
-	// Detect if user joined the group / channel
+	// Detect if user joined the group / channel (exclude restricted->member unmute transitions)
 	isJoin := (cmu.NewChatMember.Status == "member" || cmu.NewChatMember.Status == "restricted") &&
-		(cmu.OldChatMember.Status != "member" && cmu.OldChatMember.Status != "administrator" && cmu.OldChatMember.Status != "creator")
+		(cmu.OldChatMember.Status != "member" && cmu.OldChatMember.Status != "administrator" && cmu.OldChatMember.Status != "creator" && cmu.OldChatMember.Status != "restricted")
 	if isJoin {
 		inviterID := int64(0)
 		if cmu.From.ID != 0 && cmu.From.ID != cmu.NewChatMember.User.ID {
@@ -187,7 +197,12 @@ func (b *Bot) handleChatMemberUpdate(cmu *tgbotapi.ChatMemberUpdated) {
 }
 
 func (b *Bot) handleMessage(msg *tgbotapi.Message) {
-	if msg.From == nil {
+	if msg == nil {
+		return
+	}
+	// Handle channel-identity posts (msg.From == nil) or @Channel_Bot (136817688) with SenderChat.
+	if msg.From == nil || (msg.From.ID == 136817688 && msg.SenderChat != nil) {
+		b.handleSenderChatMessage(msg)
 		return
 	}
 	receivedAt := time.Now()
@@ -206,8 +221,8 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 
 	text := extractMessageText(msg)
 
-	// Check if message is a Shieldy captcha challenge message
-	if detector.IsShieldyChallengeText(text) {
+	// Check if message is a Shieldy captcha challenge message (must originate from a bot)
+	if msg.From != nil && msg.From.IsBot && detector.IsShieldyChallengeText(text) {
 		b.handleShieldyChallengeMessage(msg, text)
 		return
 	}
@@ -255,22 +270,8 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		_ = b.db.UpdateUserIsBot(user.UserID, true)
 	}
 
-	// Associate any mentioned bot usernames with the sender
+	// Track bot mentions only for already-banned users (do not infer invites from arbitrary mentions)
 	botMentions := botMentionRegex.FindAllStringSubmatch(text, -1)
-	for _, m := range botMentions {
-		if len(m) > 1 {
-			botName := m[1]
-			if u, err := b.db.GetUserByUsername(botName); err == nil && u != nil && u.UserID != user.UserID {
-				_ = b.db.RecordUserInvite(user.UserID, u.UserID, chat.ID)
-				if user.IsBanned {
-					_ = b.BanUserAcrossAllGroups(u.UserID, chat.ID)
-					_ = b.db.AddBannedUsername(botName, u.UserID, user.UserID, chat.ID, fmt.Sprintf("Invited by banned user %d (@%s)", user.UserID, user.Username), true)
-				}
-			} else if user.IsBanned {
-				_ = b.db.AddBannedUsername(botName, 0, user.UserID, chat.ID, fmt.Sprintf("Invited by banned user %d (@%s)", user.UserID, user.Username), true)
-			}
-		}
-	}
 
 	// Ensure SuperAdmin, Group Admins, and Bot Admins have initial 100 reputation score
 	isSuperAdmin := b.cfg.SuperAdminID != 0 && user.UserID == b.cfg.SuperAdminID
@@ -296,41 +297,19 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		}
 
 		if user.IsBanned {
-			// Self-healing check: verify if Telegram user status is active (unbanned by an admin in Telegram UI)
-			// ONLY valid if status is active member/admin/creator in Telegram. NEVER unban on "left" or error!
-			cm, err := b.GetChatMember(tgbotapi.GetChatMemberConfig{
-				ChatConfigWithUser: tgbotapi.ChatConfigWithUser{
-					ChatID: chat.ID,
-					UserID: user.UserID,
-				},
-			})
-			if err == nil && (cm.Status == "member" || cm.Status == "administrator" || cm.Status == "creator") {
-				log.Printf("[Bot] User %d (@%s) was unbanned in Telegram UI (status: %s). Self-healing: clearing DB ban flag.", user.UserID, user.Username, cm.Status)
-				_ = b.db.SetUserBanned(user.UserID, false)
-				user.IsBanned = false
-				if user.Reputation <= b.cfg.Reputation.FlagThreshold {
-					targetRep := b.cfg.Reputation.FlagThreshold + 10
-					if targetRep < 50 {
-						targetRep = 50
-					}
-					_ = b.db.SetReputation(user.UserID, targetRep, "Unbanned in Telegram UI & reputation restored", user.UserID)
-					user.Reputation = targetRep
+			log.Printf("[Banned User Message] User %d is marked banned. Deleting message %d and purging recent posts in chat %d", user.UserID, msg.MessageID, chat.ID)
+			_ = b.DeleteGroupMessage(chat.ID, msg.MessageID)
+			if msg.ForwardFromMessageID > 0 {
+				targetChat := chat.ID
+				if msg.ForwardFromChat != nil && msg.ForwardFromChat.ID != 0 {
+					targetChat = msg.ForwardFromChat.ID
 				}
-			} else {
-				log.Printf("[Banned User Message] User %d is marked banned. Deleting message %d and purging recent posts in chat %d", user.UserID, msg.MessageID, chat.ID)
-				_ = b.DeleteGroupMessage(chat.ID, msg.MessageID)
-				if msg.ForwardFromMessageID > 0 {
-					targetChat := chat.ID
-					if msg.ForwardFromChat != nil && msg.ForwardFromChat.ID != 0 {
-						targetChat = msg.ForwardFromChat.ID
-					}
-					_ = b.DeleteGroupMessage(targetChat, msg.ForwardFromMessageID)
-				}
-				b.DeleteShieldyMessagesForUser(chat.ID, user.UserID, user.Username)
-				b.DeleteRecentMessagesForUser(user.UserID, chat.ID)
-				_ = b.BanUserAcrossAllGroups(user.UserID, chat.ID)
-				return
+				_ = b.DeleteGroupMessage(targetChat, msg.ForwardFromMessageID)
 			}
+			b.DeleteShieldyMessagesForUser(chat.ID, user.UserID, user.Username)
+			b.DeleteRecentMessagesForUser(user.UserID, chat.ID)
+			_ = b.BanUserAcrossAllGroups(user.UserID, chat.ID)
+			return
 		}
 	}
 
@@ -434,9 +413,8 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		}
 	}
 
-	// Handle command if message is a command
-	if msg.IsCommand() || strings.HasPrefix(text, "!") {
-		b.handleCommand(msg, user)
+	// Handle command if message is a command; unrecognized/unauthorized '!' or '/' messages still undergo moderation.
+	if (msg.IsCommand() || strings.HasPrefix(text, "!")) && b.handleCommand(msg, user) {
 		return
 	}
 
@@ -504,10 +482,10 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		}
 		applyProfileToTriggerCtx(cachedProf)
 
-		if b.Detector() != nil {
+		if det := b.Detector(); det != nil {
 			detectStart := time.Now()
 			// Fast-path: evaluate zero-API triggers (CJK, Russian, custom_sticker, red_packet, cached bio) first.
-			results, err := b.Detector().Evaluate(tCtx)
+			results, err := det.Evaluate(tCtx)
 			if err == nil && len(results) == 0 {
 				if cachedProf == nil && (isNewUser || userMsgCount <= 1) {
 					if prof, pErr := b.FetchUserProfile(user.UserID); pErr == nil && prof != nil {
@@ -521,7 +499,7 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 				tCtx.PrimaryGroupNames = pNames
 				tCtx.MentionedEntities = b.ExtractMentionedEntities(msg, text, chat.ID)
 
-				results, err = b.Detector().Evaluate(tCtx)
+				results, err = det.Evaluate(tCtx)
 				if err == nil && len(results) == 0 {
 					results, err = b.EvaluateProfileRiskFallback(tCtx, cachedProf)
 				}
@@ -533,30 +511,51 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 				actionStart := time.Now()
 				actionTaken := false
 				firstTriggerID := ""
+				var mergedActions []detector.Action
+				seenDelete, seenBan, seenFlag := false, false, false
 				for _, res := range results {
 					if firstTriggerID == "" {
 						firstTriggerID = res.TriggerID
 					}
 					log.Printf("[Bot Trigger] Rule '%s' fired for user %d in chat %d: %s", res.TriggerID, user.UserID, chat.ID, res.Reason)
-					b.ExecuteActions(chat.ID, user, dbMsg, res.Actions)
 					for _, act := range res.Actions {
-						if act.Type == detector.ActionBanUser {
-							seenBots := make(map[string]bool)
-							for _, m := range botMentions {
-								if len(m) > 1 {
-									b.banMentionedBot(chat.ID, user, m[1], 0, seenBots)
-								}
+						switch act.Type {
+						case detector.ActionDeleteMessage:
+							if !seenDelete {
+								seenDelete = true
+								mergedActions = append(mergedActions, act)
 							}
-							for _, m := range tCtx.MentionedEntities {
-								if m.IsBot && m.Username != "" {
-									b.banMentionedBot(chat.ID, user, m.Username, m.UserID, seenBots)
-								} else if m.UserID != 0 {
-									_ = b.db.RecordUserInvite(user.UserID, m.UserID, chat.ID)
-								}
+						case detector.ActionBanUser:
+							if !seenBan {
+								seenBan = true
+								mergedActions = append(mergedActions, act)
 							}
+						case detector.ActionFlagMessage:
+							if !seenFlag {
+								seenFlag = true
+								mergedActions = append(mergedActions, act)
+							}
+						default:
+							mergedActions = append(mergedActions, act)
 						}
 						if act.Type == detector.ActionDeleteMessage || act.Type == detector.ActionBanUser || act.Type == detector.ActionFlagMessage {
 							actionTaken = true
+						}
+					}
+				}
+				if len(mergedActions) > 0 {
+					b.ExecuteActions(chat.ID, user, dbMsg, mergedActions)
+				}
+				if seenBan {
+					seenBots := make(map[string]bool)
+					for _, m := range botMentions {
+						if len(m) > 1 {
+							b.banMentionedBot(chat.ID, user, m[1], 0, seenBots)
+						}
+					}
+					for _, m := range tCtx.MentionedEntities {
+						if m.IsBot && m.Username != "" {
+							b.banMentionedBot(chat.ID, user, m.Username, m.UserID, seenBots)
 						}
 					}
 				}
@@ -617,11 +616,16 @@ func (b *Bot) checkAutoFlagRules(msg *tgbotapi.Message, dbMsg *db.Message, user 
 		return false
 	}
 
-	// If this message already has an active pending flag, avoid duplicate processing or duplicate alerts.
+	// If this original (non-edited) message already has an active pending flag, avoid duplicate processing/alerts.
+	// Edited messages still undergo Rule 1 (DeleteOnLinks) & Rule 2 (BlockedKeywords) so newly edited-in links are removed.
+	alreadyPending := false
 	if msg.MessageID > 0 {
 		if hasPending, err := b.db.HasPendingFlag(msg.Chat.ID, msg.MessageID); err == nil && hasPending {
-			log.Printf("[AutoFlag] Message %d in chat %d is already pending moderation review. Skipping duplicate check.", msg.MessageID, msg.Chat.ID)
-			return true
+			if msg.EditDate == 0 {
+				log.Printf("[AutoFlag] Message %d in chat %d is already pending moderation review. Skipping duplicate check.", msg.MessageID, msg.Chat.ID)
+				return true
+			}
+			alreadyPending = true
 		}
 	}
 
@@ -652,6 +656,7 @@ func (b *Bot) checkAutoFlagRules(msg *tgbotapi.Message, dbMsg *db.Message, user 
 			}
 		}
 	}
+	_ = alreadyPending
 
 	// Rule 2: Blocked Keywords & DB Spam Snippets
 	lowerText := strings.ToLower(dbMsg.Text)
@@ -1159,8 +1164,13 @@ func (b *Bot) ExtractMentionedEntities(msg *tgbotapi.Message, text string, chatI
 		return nil
 	}
 
+	const maxResolvedMentions = 15
 	var results []detector.MentionedEntity
+	seenUIDs := make(map[int64]bool)
 	for _, ent := range candidates {
+		if len(results) >= maxResolvedMentions {
+			break
+		}
 		// Filter out our own bot
 		if b.botUser.ID != 0 && ent.UserID == b.botUser.ID {
 			continue
@@ -1179,34 +1189,35 @@ func (b *Bot) ExtractMentionedEntities(msg *tgbotapi.Message, text string, chatI
 			}
 		}
 
-		// Determine if entity is currently in the group
+		// Determine if entity is currently in the group (using bounded cache to prevent API amplification)
 		inGroup := false
 		if chatID < 0 { // Monitored group or supergroup
-			if ent.UserID != 0 {
-				cm, err := b.GetChatMember(tgbotapi.GetChatMemberConfig{
-					ChatConfigWithUser: tgbotapi.ChatConfigWithUser{
-						ChatID: chatID,
-						UserID: ent.UserID,
-					},
-				})
-				if err == nil && (cm.Status == "member" || cm.Status == "administrator" || cm.Status == "creator" || cm.Status == "restricted") {
-					inGroup = true
-				}
-			} else if ent.Username != "" {
+			if ent.UserID == 0 && ent.Username != "" {
 				if u, err := b.db.GetUserByUsername(ent.Username); err == nil && u != nil {
 					ent.UserID = u.UserID
 					if u.IsBot {
 						ent.IsBot = true
 					}
+				}
+			}
+			if ent.UserID != 0 {
+				if seenUIDs[ent.UserID] {
+					continue
+				}
+				seenUIDs[ent.UserID] = true
+				if cached, ok := b.mentionMemberCache.get(chatID, ent.UserID); ok {
+					inGroup = cached
+				} else {
 					cm, err := b.GetChatMember(tgbotapi.GetChatMemberConfig{
 						ChatConfigWithUser: tgbotapi.ChatConfigWithUser{
 							ChatID: chatID,
-							UserID: u.UserID,
+							UserID: ent.UserID,
 						},
 					})
 					if err == nil && (cm.Status == "member" || cm.Status == "administrator" || cm.Status == "creator" || cm.Status == "restricted") {
 						inGroup = true
 					}
+					b.mentionMemberCache.set(chatID, ent.UserID, inGroup)
 				}
 			}
 		}
@@ -1218,6 +1229,46 @@ func (b *Bot) ExtractMentionedEntities(msg *tgbotapi.Message, text string, chatI
 	return results
 }
 
+func (b *Bot) handleSenderChatMessage(msg *tgbotapi.Message) {
+	if msg == nil || msg.Chat == nil || msg.SenderChat == nil {
+		return
+	}
+	// Ignore posts sent by the group/channel itself.
+	if msg.SenderChat.ID == msg.Chat.ID {
+		return
+	}
+	if modID := b.moderationGroupID(); modID != 0 && msg.Chat.ID == modID {
+		return
+	}
+	text := extractMessageText(msg)
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	hasBlockedKW := false
+	if len(b.cfg.AutoFlag.BlockedKeywords) > 0 {
+		if matched, _ := db.MatchSpamBio(text, b.cfg.AutoFlag.BlockedKeywords...); matched {
+			hasBlockedKW = true
+		}
+	}
+	if !hasBlockedKW && b.db != nil {
+		if dbSnippets, err := b.db.GetSpamSnippetStrings(); err == nil && len(dbSnippets) > 0 {
+			if matched, _ := db.MatchSpamBio(text, dbSnippets...); matched {
+				hasBlockedKW = true
+			}
+		}
+	}
+	hasLink := containsLinks(msg) && b.cfg.AutoFlag.DeleteOnLinks
+	if hasBlockedKW || hasLink {
+		log.Printf("[Bot SenderChat] Deleting/banning sender chat %d (@%s) in chat %d (blockedKW=%v link=%v)",
+			msg.SenderChat.ID, msg.SenderChat.UserName, msg.Chat.ID, hasBlockedKW, hasLink)
+		_ = b.DeleteGroupMessage(msg.Chat.ID, msg.MessageID)
+		_, _ = b.Request(tgbotapi.BanChatSenderChatConfig{
+			ChatID:       msg.Chat.ID,
+			SenderChatID: msg.SenderChat.ID,
+		})
+	}
+}
+
 func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser *db.User, msg *tgbotapi.Message, text string, sendAlert bool) bool {
 	if tgUser == nil {
 		return false
@@ -1226,10 +1277,20 @@ func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser
 	var bannedUsername bool
 	var bRec *db.BannedUsernameRecord
 	if tgUser.UserName != "" {
-		bannedUsername, bRec, _ = b.db.IsUsernameBanned(tgUser.UserName)
+		var err error
+		bannedUsername, bRec, err = b.db.IsUsernameBanned(tgUser.UserName)
+		if err != nil {
+			log.Printf("[Bot Autoban] IsUsernameBanned failed for @%s: %v", tgUser.UserName, err)
+		}
 	}
-	bannedUserID, bRecID, _ := b.db.IsUserIDBannedInBanList(tgUser.ID)
-	invitedByBanned, inviterID, _ := b.db.IsInvitedByBannedUser(tgUser.ID)
+	bannedUserID, bRecID, err := b.db.IsUserIDBannedInBanList(tgUser.ID)
+	if err != nil {
+		log.Printf("[Bot Autoban] IsUserIDBannedInBanList failed for %d: %v", tgUser.ID, err)
+	}
+	invitedByBanned, inviterID, err := b.db.IsInvitedByBannedUser(tgUser.ID)
+	if err != nil {
+		log.Printf("[Bot Autoban] IsInvitedByBannedUser failed for %d: %v", tgUser.ID, err)
+	}
 
 	if !bannedUsername && !bannedUserID && !invitedByBanned {
 		return false
@@ -1251,12 +1312,18 @@ func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser
 	log.Printf("[Bot Autoban] User/Bot %d (@%s) matches ban list (%s). Enforcing autoban in chat %d...",
 		tgUser.ID, tgUser.UserName, reasonStr, chatID)
 
-	_ = b.db.SetUserBanned(tgUser.ID, true)
+	if err := b.db.SetUserBanned(tgUser.ID, true); err != nil {
+		log.Printf("[Bot Autoban] SetUserBanned failed for %d: %v", tgUser.ID, err)
+	}
 	if tgUser.UserName != "" {
-		_ = b.db.UpdateBannedUsernameUserID(tgUser.UserName, tgUser.ID)
+		if err := b.db.UpdateBannedUsernameUserID(tgUser.UserName, tgUser.ID); err != nil {
+			log.Printf("[Bot Autoban] UpdateBannedUsernameUserID failed for @%s: %v", tgUser.UserName, err)
+		}
 	}
 	if inviterRef != 0 {
-		_ = b.db.RecordUserInvite(inviterRef, tgUser.ID, chatID)
+		if err := b.db.RecordUserInvite(inviterRef, tgUser.ID, chatID); err != nil {
+			log.Printf("[Bot Autoban] RecordUserInvite failed (%d -> %d): %v", inviterRef, tgUser.ID, err)
+		}
 	}
 	if dbUser != nil {
 		dbUser.IsBanned = true
@@ -1277,8 +1344,12 @@ func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser
 	if sendAlert {
 		b.DeleteRecentMessagesForUser(tgUser.ID, chatID)
 	}
-	_ = b.BanUserAcrossAllGroups(tgUser.ID, chatID)
-	_ = b.db.SetReputation(tgUser.ID, -50, fmt.Sprintf("Autoban: in ban list (%s)", reasonStr), 0)
+	if err := b.BanUserAcrossAllGroups(tgUser.ID, chatID); err != nil {
+		log.Printf("[Bot Autoban] BanUserAcrossAllGroups failed for %d: %v", tgUser.ID, err)
+	}
+	if err := b.db.SetReputation(tgUser.ID, -50, fmt.Sprintf("Autoban: in ban list (%s)", reasonStr), 0); err != nil {
+		log.Printf("[Bot Autoban] SetReputation failed for %d: %v", tgUser.ID, err)
+	}
 
 	if sendAlert {
 		alertUser := dbUser
@@ -1352,10 +1423,16 @@ func (b *Bot) banMentionedBot(chatID int64, sender *db.User, botName string, bot
 	}
 	seen[key] = true
 
+	if b.botUser.UserName != "" && strings.EqualFold(key, b.botUser.UserName) {
+		return
+	}
 	if botUID == 0 {
 		if u, err := b.db.GetUserByUsername(botName); err == nil && u != nil && u.UserID != sender.UserID {
 			botUID = u.UserID
 		}
+	}
+	if botUID != 0 && ((b.botUser.ID != 0 && botUID == b.botUser.ID) || b.isProtectedUser(botUID)) {
+		return
 	}
 	reason := fmt.Sprintf("Mentioned by banned user %d (@%s)", sender.UserID, sender.Username)
 	_ = b.db.AddBannedUsername(botName, botUID, sender.UserID, chatID, reason, true)
@@ -1367,7 +1444,6 @@ func (b *Bot) banMentionedBot(chatID int64, sender *db.User, botName string, bot
 		Source:    "mentioned_bot",
 	})
 	if botUID != 0 {
-		_ = b.db.RecordUserInvite(sender.UserID, botUID, chatID)
 		_ = b.db.SetUserBanned(botUID, true)
 		_ = b.BanUserAcrossAllGroups(botUID, chatID)
 		b.DeleteRecentMessagesForUser(botUID, chatID)

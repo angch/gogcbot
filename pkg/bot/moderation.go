@@ -402,8 +402,27 @@ func (b *Bot) ScheduleBanRecheck(chatID int64, userID int64, delay time.Duration
 	if chatID >= 0 {
 		return
 	}
+	key := cacheKey{chatID: chatID, userID: userID}
+	b.banRecheckMu.Lock()
+	if b.pendingBanRecheck == nil {
+		b.pendingBanRecheck = make(map[cacheKey]struct{})
+	}
+	if _, exists := b.pendingBanRecheck[key]; exists {
+		b.banRecheckMu.Unlock()
+		return
+	}
+	b.pendingBanRecheck[key] = struct{}{}
+	b.banRecheckMu.Unlock()
+
 	ctx := b.getLifecycleCtx()
+	b.bgWg.Add(1)
 	go func() {
+		defer b.bgWg.Done()
+		defer func() {
+			b.banRecheckMu.Lock()
+			delete(b.pendingBanRecheck, key)
+			b.banRecheckMu.Unlock()
+		}()
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		select {
@@ -495,7 +514,7 @@ func (b *Bot) UnbanUserAcrossAllGroups(userID int64, currentChatID ...int64) err
 
 	// Restore user reputation to at least FlagThreshold + 10 (or 50) if currently low/negative
 	user, err := b.db.GetUserByID(userID)
-	if err == nil && user.Reputation <= b.cfg.Reputation.FlagThreshold {
+	if err == nil && user != nil && user.Reputation <= b.cfg.Reputation.FlagThreshold {
 		targetRep := b.cfg.Reputation.FlagThreshold + 10
 		if targetRep < 50 {
 			targetRep = 50
@@ -576,6 +595,8 @@ func (b *Bot) SendTriggerBanAlert(chatID int64, user *db.User, msg *db.Message, 
 		} else {
 			msgContent = "(empty message)"
 		}
+	} else {
+		msgContent = truncateText(msgContent, 1500)
 	}
 
 	stickerSection := ""
@@ -706,6 +727,13 @@ func (b *Bot) ExecuteActions(chatID int64, user *db.User, msg *db.Message, actio
 		return
 	}
 	messageID := msg.MessageID
+	hasBanAction := false
+	for _, act := range actions {
+		if act.Type == detector.ActionBanUser {
+			hasBanAction = true
+			break
+		}
+	}
 	var strikeWg sync.WaitGroup
 	var repActions []detector.Action
 	for _, act := range actions {
@@ -726,8 +754,10 @@ func (b *Bot) ExecuteActions(chatID int64, user *db.User, msg *db.Message, actio
 						origChat = chatID
 					}
 					if origChat < 0 {
-						log.Printf("[Bot Action] Deleting original message %d in chat %d that was forwarded", msg.ForwardFromMsgID, origChat)
-						_ = b.DeleteGroupMessage(origChat, msg.ForwardFromMsgID)
+						if origMsg, err := b.db.GetMessage(origChat, msg.ForwardFromMsgID); err == nil && origMsg != nil && origMsg.UserID == user.UserID {
+							log.Printf("[Bot Action] Deleting original message %d in chat %d that was forwarded", msg.ForwardFromMsgID, origChat)
+							_ = b.DeleteGroupMessage(origChat, msg.ForwardFromMsgID)
+						}
 					}
 				}
 			}(act.Reason)
@@ -755,6 +785,11 @@ func (b *Bot) ExecuteActions(chatID int64, user *db.User, msg *db.Message, actio
 			repActions = append(repActions, act)
 
 		case detector.ActionFlagMessage:
+			if hasBanAction {
+				// ActionBanUser already sends a trigger ban alert and logs a resolved entry;
+				// skip sending a duplicate pending moderation review card for the same user.
+				continue
+			}
 			if messageID > 0 {
 				if hasPending, err := b.db.HasPendingFlag(chatID, messageID); err == nil && hasPending {
 					log.Printf("[Bot Action] Message %d in chat %d is already pending moderation review. Skipping duplicate flag.", messageID, chatID)
@@ -765,13 +800,13 @@ func (b *Bot) ExecuteActions(chatID int64, user *db.User, msg *db.Message, actio
 			flag, err := b.db.CreateFlaggedPost(chatID, messageID, user.UserID, act.Reason)
 			if err != nil {
 				if errors.Is(err, db.ErrAlreadyFlagged) {
-					log.Printf("[Bot Action] Message %d in chat %d is already pending moderation review. Skipping duplicate alert.", messageID, chatID)
+					log.Printf("[Bot Action] User %d / message %d in chat %d is already pending moderation review. Skipping duplicate alert.", user.UserID, messageID, chatID)
 				} else {
 					log.Printf("[Bot Action Error] Failed to create flagged post for message %d in chat %d: %v", messageID, chatID, err)
 				}
 				continue
 			}
-			if b.cfg.ModerationGroupID != 0 {
+			if b.moderationGroupID() != 0 {
 				groupTitle := fmt.Sprintf("Chat %d", chatID)
 				if group, err := b.db.GetGroup(chatID); err == nil && group != nil && group.Title != "" {
 					groupTitle = group.Title
@@ -868,12 +903,19 @@ func (b *Bot) DeleteShieldyMessagesForUser(chatID int64, userID int64, username 
 		log.Printf("[Shieldy Error] Failed to retrieve Shieldy messages for user %d in chat %d: %v", userID, chatID, err)
 	}
 
-	// If no exact match found and chatID != 0, check recent unassigned Shieldy messages in this chat (within last 2 minutes)
+	// Only fall back to unassigned Shieldy messages if there is a single unassigned challenge
+	// and at most one recent join in the window, avoiding deleting another user's captcha.
 	if len(msgs) == 0 && chatID != 0 {
 		if recent, err := b.db.GetRecentShieldyMessages(chatID, 2*time.Minute); err == nil {
+			var unassigned []db.ShieldyMessage
 			for _, rm := range recent {
 				if rm.TargetUserID == 0 && rm.TargetUsername == "" {
-					msgs = append(msgs, rm)
+					unassigned = append(unassigned, rm)
+				}
+			}
+			if len(unassigned) == 1 {
+				if joins, jErr := b.db.GetRecentChatJoins(chatID, 2*time.Minute); jErr == nil && len(joins) <= 1 {
+					msgs = append(msgs, unassigned[0])
 				}
 			}
 		}
@@ -1151,10 +1193,12 @@ func (b *Bot) RescanLowRepUsers(ctx context.Context, opts RescanOptions, progres
 		}
 
 		if !opts.CachedOnly && i < len(users)-1 {
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return res, ctx.Err()
-			case <-time.After(delay):
+			case <-timer.C:
 			}
 		}
 	}
@@ -1253,10 +1297,12 @@ func (b *Bot) RunSleeperProfileRescan(ctx context.Context, now time.Time) (*Resc
 		}
 
 		if i < len(candidates)-1 {
+			timer := time.NewTimer(200 * time.Millisecond)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return res, ctx.Err()
-			case <-time.After(200 * time.Millisecond):
+			case <-timer.C:
 			}
 		}
 	}
@@ -1538,10 +1584,12 @@ func (b *Bot) CheckBannedUsersAcrossGroups(ctx context.Context, opts BanCheckOpt
 	startTime := time.Now()
 
 	waitDelay := func() error {
+		timer := time.NewTimer(opts.Delay)
+		defer timer.Stop()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(opts.Delay):
+		case <-timer.C:
 			return nil
 		}
 	}
@@ -1549,8 +1597,8 @@ func (b *Bot) CheckBannedUsersAcrossGroups(ctx context.Context, opts BanCheckOpt
 	for uIdx, u := range bannedUsers {
 		userCopy := u
 
-		// Safety check: Never kick super admin or bot admins
-		if (b.cfg.SuperAdminID != 0 && userCopy.UserID == b.cfg.SuperAdminID) || userCopy.IsAdmin {
+		// Safety check: Never kick super admin, bot admins, or whitelisted rep >= 100 users
+		if (b.superAdminID() != 0 && userCopy.UserID == b.superAdminID()) || userCopy.IsAdmin || userCopy.Reputation >= 100 {
 			res.SkippedCount++
 			log.Printf("[BanCheck Safety] User %d (@%s) is an admin/super-admin. Skipping.", userCopy.UserID, userCopy.Username)
 			continue

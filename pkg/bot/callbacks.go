@@ -21,8 +21,10 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		return
 	}
 
-	// Verify callback originated in moderation group or from super admin / mod
-	if b.cfg.ModerationGroupID != 0 && cb.Message.Chat.ID != b.cfg.ModerationGroupID && cb.From.ID != b.cfg.SuperAdminID {
+	// Verify callback originated in moderation group or from super admin
+	modGroupID := b.moderationGroupID()
+	saID := b.superAdminID()
+	if (modGroupID == 0 && cb.From.ID != saID) || (modGroupID != 0 && cb.Message.Chat.ID != modGroupID && cb.From.ID != saID) {
 		b.answerCallback(cb.ID, "⚠️ You are not authorized to perform moderation actions.", true)
 		return
 	}
@@ -141,10 +143,14 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 			return
 		}
 
-		b.answerCallback(cb.ID, "✅ Approved post & rewarded user +5 Rep!", false)
-		b.updateModCardText(cb.Message, "✅ Approved", modIdentifier, fmt.Sprintf("Approved by %s. Bonus +5 Rep awarded (New Rep: %d).", modIdentifier, newRep))
+		b.answerCallback(cb.ID, fmt.Sprintf("✅ Approved post & rewarded user +%d Rep!", b.cfg.Reputation.ApproveBonus), false)
+		b.updateModCardText(cb.Message, "✅ Approved", modIdentifier, fmt.Sprintf("Approved by %s. Bonus +%d Rep awarded (New Rep: %d).", modIdentifier, b.cfg.Reputation.ApproveBonus, newRep))
 
 	case "delete":
+		if flag.Status != "pending" {
+			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+			return
+		}
 		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
 			log.Printf("[Callback] Error deleting message %d in chat %d: %v", flag.GroupMessageID, flag.GroupChatID, err)
 		}
@@ -159,55 +165,106 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 			return
 		}
 
-		b.answerCallback(cb.ID, "🗑️ Post deleted & -10 Rep deducted.", false)
-		b.updateModCardText(cb.Message, "🗑️ Deleted", modIdentifier, fmt.Sprintf("Post deleted by %s. Deducted -10 Rep (New Rep: %d).", modIdentifier, newRep))
+		b.answerCallback(cb.ID, fmt.Sprintf("🗑️ Post deleted & -%d Rep deducted.", b.cfg.Reputation.DeletePenalty), false)
+		b.updateModCardText(cb.Message, "🗑️ Deleted", modIdentifier, fmt.Sprintf("Post deleted by %s. Deducted -%d Rep (New Rep: %d).", modIdentifier, b.cfg.Reputation.DeletePenalty, newRep))
 
 	case "warn":
-		_ = b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID)
-		warns, _ := b.db.IncrementWarning(user.UserID)
-		newRep, _ := b.db.AdjustReputation(user.UserID, -b.cfg.Reputation.WarnPenalty, "Warned by moderator", modUser.ID)
-		_ = b.db.ResolveFlaggedPost(flagID, "warned", modUser.ID)
+		if flag.Status != "pending" {
+			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+			return
+		}
+		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
+			log.Printf("[Callback] Failed to delete message %d in chat %d: %v", flag.GroupMessageID, flag.GroupChatID, err)
+		}
+		warns, err := b.db.IncrementWarning(user.UserID)
+		if err != nil {
+			log.Printf("[Callback] Failed to increment warning for user %d: %v", user.UserID, err)
+		}
+		newRep, err := b.db.AdjustReputation(user.UserID, -b.cfg.Reputation.WarnPenalty, "Warned by moderator", modUser.ID)
+		if err != nil {
+			log.Printf("[Callback] Failed to adjust reputation for user %d: %v", user.UserID, err)
+		}
+		if err := b.db.ResolveFlaggedPost(flagID, "warned", modUser.ID); err != nil {
+			log.Printf("[Callback] Failed to resolve flag %d: %v", flagID, err)
+		}
 
-		b.answerCallback(cb.ID, "⚠️ User warned, post deleted & -20 Rep deducted.", false)
-		b.updateModCardText(cb.Message, "⚠️ Warned", modIdentifier, fmt.Sprintf("Warned by %s. Total Warnings: %d. Deducted -20 Rep (New Rep: %d).", modIdentifier, warns, newRep))
+		b.answerCallback(cb.ID, fmt.Sprintf("⚠️ User warned, post deleted & -%d Rep deducted.", b.cfg.Reputation.WarnPenalty), false)
+		b.updateModCardText(cb.Message, "⚠️ Warned", modIdentifier, fmt.Sprintf("Warned by %s. Total Warnings: %d. Deducted -%d Rep (New Rep: %d).", modIdentifier, warns, b.cfg.Reputation.WarnPenalty, newRep))
 
 	case "mute":
-		_ = b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID)
+		if flag.Status != "pending" {
+			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+			return
+		}
+		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
+			log.Printf("[Callback] Failed to delete message %d in chat %d: %v", flag.GroupMessageID, flag.GroupChatID, err)
+		}
 		err := b.MuteUserInGroup(flag.GroupChatID, user.UserID, 24*time.Hour)
 		muteResult := "Muted user for 24 hours in group."
 		if err != nil {
 			muteResult = fmt.Sprintf("Mute failed: %v", err)
 		}
-		newRep, _ := b.db.AdjustReputation(user.UserID, -b.cfg.Reputation.MutePenalty, "Muted 24h by moderator", modUser.ID)
-		_ = b.db.ResolveFlaggedPost(flagID, "muted", modUser.ID)
+		newRep, err := b.db.AdjustReputation(user.UserID, -b.cfg.Reputation.MutePenalty, "Muted 24h by moderator", modUser.ID)
+		if err != nil {
+			log.Printf("[Callback] Failed to adjust reputation for user %d: %v", user.UserID, err)
+		}
+		if err := b.db.ResolveFlaggedPost(flagID, "muted", modUser.ID); err != nil {
+			log.Printf("[Callback] Failed to resolve flag %d: %v", flagID, err)
+		}
 
-		b.answerCallback(cb.ID, "🔇 User muted 24h, post deleted & -30 Rep.", false)
-		b.updateModCardText(cb.Message, "🔇 Muted 24h", modIdentifier, fmt.Sprintf("Muted 24h by %s (%s). Deducted -30 Rep (New Rep: %d).", modIdentifier, muteResult, newRep))
+		b.answerCallback(cb.ID, fmt.Sprintf("🔇 User muted 24h, post deleted & -%d Rep.", b.cfg.Reputation.MutePenalty), false)
+		b.updateModCardText(cb.Message, "🔇 Muted 24h", modIdentifier, fmt.Sprintf("Muted 24h by %s (%s). Deducted -%d Rep (New Rep: %d).", modIdentifier, muteResult, b.cfg.Reputation.MutePenalty, newRep))
 
 	case "ban":
-		_ = b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID)
+		if flag.Status != "pending" {
+			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+			return
+		}
+		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
+			log.Printf("[Callback] Failed to delete message %d in chat %d: %v", flag.GroupMessageID, flag.GroupChatID, err)
+		}
 		b.DeleteRecentMessagesForUser(user.UserID, flag.GroupChatID)
 		err := b.BanUserAcrossAllGroups(user.UserID, flag.GroupChatID)
 		banResult := "Banned across all monitored groups."
 		if err != nil {
 			banResult = fmt.Sprintf("Ban error: %v", err)
 		}
-		newRep, _ := b.db.AdjustReputation(user.UserID, -b.cfg.Reputation.BanPenalty, "Banned by moderator", modUser.ID)
-		_ = b.db.ResolveFlaggedPost(flagID, "banned", modUser.ID)
+		newRep, err := b.db.AdjustReputation(user.UserID, -b.cfg.Reputation.BanPenalty, "Banned by moderator", modUser.ID)
+		if err != nil {
+			log.Printf("[Callback] Failed to adjust reputation for user %d: %v", user.UserID, err)
+		}
+		if err := b.db.ResolveFlaggedPost(flagID, "banned", modUser.ID); err != nil {
+			log.Printf("[Callback] Failed to resolve flag %d: %v", flagID, err)
+		}
 
 		b.answerCallback(cb.ID, "🚫 User banned across all monitored groups!", false)
-		b.updateModCardText(cb.Message, "🚫 Banned User", modIdentifier, fmt.Sprintf("Banned by %s (%s). Deducted -50 Rep (New Rep: %d).", modIdentifier, banResult, newRep))
+		b.updateModCardText(cb.Message, "🚫 Banned User", modIdentifier, fmt.Sprintf("Banned by %s (%s). Deducted -%d Rep (New Rep: %d).", modIdentifier, banResult, b.cfg.Reputation.BanPenalty, newRep))
 
 	case "rep_plus":
-		newRep, _ := b.db.AdjustReputation(user.UserID, 10, "Manual mod adjustment (+10)", modUser.ID)
+		newRep, err := b.db.AdjustReputation(user.UserID, 10, "Manual mod adjustment (+10)", modUser.ID)
+		if err != nil {
+			log.Printf("[Callback] Failed to adjust reputation for user %d: %v", user.UserID, err)
+			b.answerCallback(cb.ID, "❌ Failed to update reputation.", true)
+			return
+		}
 		b.answerCallback(cb.ID, fmt.Sprintf("➕ Increased Rep by 10 (New: %d)", newRep), false)
 
 	case "rep_minus":
-		newRep, _ := b.db.AdjustReputation(user.UserID, -10, "Manual mod adjustment (-10)", modUser.ID)
+		newRep, err := b.db.AdjustReputation(user.UserID, -10, "Manual mod adjustment (-10)", modUser.ID)
+		if err != nil {
+			log.Printf("[Callback] Failed to adjust reputation for user %d: %v", user.UserID, err)
+			b.answerCallback(cb.ID, "❌ Failed to update reputation.", true)
+			return
+		}
 		b.answerCallback(cb.ID, fmt.Sprintf("➖ Decreased Rep by 10 (New: %d)", newRep), false)
 
 	case "history":
-		msgs, _ := b.db.GetRecentUserMessages(user.UserID, 5)
+		msgs, err := b.db.GetRecentUserMessages(user.UserID, 5)
+		if err != nil {
+			log.Printf("[Callback] Failed to load recent messages for user %d: %v", user.UserID, err)
+			b.answerCallback(cb.ID, "❌ Failed to load message history.", true)
+			return
+		}
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("📜 **Recent Posts for User %s (ID: %d)**:\n", user.FirstName, user.UserID))
 		if len(msgs) == 0 {
@@ -225,7 +282,15 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		_, _ = b.Send(histMsg)
 
 	case "dismiss":
-		_ = b.db.ResolveFlaggedPost(flagID, "dismissed", modUser.ID)
+		if flag.Status != "pending" {
+			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+			return
+		}
+		if err := b.db.ResolveFlaggedPost(flagID, "dismissed", modUser.ID); err != nil {
+			log.Printf("[Callback] Failed to dismiss flag %d: %v", flagID, err)
+			b.answerCallback(cb.ID, "❌ Failed to dismiss flag.", true)
+			return
+		}
 		b.answerCallback(cb.ID, "❌ Flag dismissed.", false)
 		b.updateModCardText(cb.Message, "❌ Dismissed", modIdentifier, fmt.Sprintf("Dismissed by %s without action.", modIdentifier))
 	}
@@ -246,12 +311,16 @@ func (b *Bot) updateModCardText(modMsg *tgbotapi.Message, statusLabel, modIdenti
 			"💬 **Details**: %s",
 		modMsg.Text,
 		statusLabel,
-		modIdentifier,
-		detail,
+		escapeMarkdown(modIdentifier),
+		escapeMarkdown(detail),
 	)
 
 	editMsg := tgbotapi.NewEditMessageText(modMsg.Chat.ID, modMsg.MessageID, updatedText)
+	editMsg.ParseMode = tgbotapi.ModeMarkdown
 	// Remove keyboard once resolved
 	editMsg.ReplyMarkup = nil
-	_, _ = b.Send(editMsg)
+	if _, err := b.Send(editMsg); err != nil {
+		editMsg.ParseMode = ""
+		_, _ = b.Send(editMsg)
+	}
 }

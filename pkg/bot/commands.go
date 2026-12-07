@@ -15,27 +15,27 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
-func (b *Bot) handleCommand(msg *tgbotapi.Message, user *db.User) {
+func (b *Bot) handleCommand(msg *tgbotapi.Message, user *db.User) bool {
 	if msg == nil || user == nil {
-		return
+		return false
 	}
 	cmd, args := parseCommand(msg)
 	if cmd == "" {
-		return
+		return false
 	}
 
-	isSuperAdmin := b.cfg.SuperAdminID != 0 && user.UserID == b.cfg.SuperAdminID
-	isModGroup := b.cfg.ModerationGroupID != 0 && msg.Chat.ID == b.cfg.ModerationGroupID
+	isSuperAdmin := b.superAdminID() != 0 && user.UserID == b.superAdminID()
+	isModGroup := b.moderationGroupID() != 0 && msg.Chat.ID == b.moderationGroupID()
 	isGroupAdmin := (msg.Chat.IsGroup() || msg.Chat.IsSuperGroup()) && b.IsUserAdminInChat(msg.Chat.ID, user.UserID)
 	isBotAdmin := user.IsAdmin
-	isModGroupMember := b.cfg.ModerationGroupID != 0 && b.IsUserInModGroup(user.UserID)
+	isModGroupMember := b.moderationGroupID() != 0 && b.IsUserInModGroup(user.UserID)
 	isAuthorized := isSuperAdmin || isModGroup || isGroupAdmin || isBotAdmin || isModGroupMember
 
 	// Ignore all commands from non-admin users (log silently and do not reply)
 	// Exception: /setsuperadmin can be executed by the first user if super_admin_id is not yet set (0)
-	if !isAuthorized && !(cmd == "setsuperadmin" && b.cfg.SuperAdminID == 0) {
+	if !isAuthorized && !(cmd == "setsuperadmin" && b.superAdminID() == 0) {
 		log.Printf("[Bot] Ignored command '/%s' from non-admin user %d (@%s) in chat %d (%s)", cmd, user.UserID, user.Username, msg.Chat.ID, msg.Chat.Title)
-		return
+		return false
 	}
 
 	switch cmd {
@@ -99,7 +99,10 @@ func (b *Bot) handleCommand(msg *tgbotapi.Message, user *db.User) {
 		b.cmdCleanup(msg, isAuthorized)
 	case "getdb", "backup", "db", "dumpdb", "downloaddb":
 		b.cmdGetDB(msg, user)
+	default:
+		return false
 	}
+	return true
 }
 
 func parseCommand(msg *tgbotapi.Message) (string, string) {
@@ -223,8 +226,8 @@ func (b *Bot) cmdStats(msg *tgbotapi.Message) {
 }
 
 func (b *Bot) cmdSetSuperAdmin(msg *tgbotapi.Message, user *db.User, isSuperAdmin bool) {
-	if b.cfg.SuperAdminID != 0 && !isSuperAdmin {
-		b.replyText(msg, fmt.Sprintf("❌ Super Admin is already set to user ID `%d`.", b.cfg.SuperAdminID))
+	if saID := b.superAdminID(); saID != 0 && !isSuperAdmin {
+		b.replyText(msg, fmt.Sprintf("❌ Super Admin is already set to user ID `%d`.", saID))
 		return
 	}
 	b.mu.Lock()
@@ -240,7 +243,7 @@ func (b *Bot) cmdSetSuperAdmin(msg *tgbotapi.Message, user *db.User, isSuperAdmi
 }
 
 func (b *Bot) cmdSetModGroup(msg *tgbotapi.Message, user *db.User, isSuperAdmin bool) {
-	if !isSuperAdmin && user.UserID != b.cfg.SuperAdminID {
+	if !isSuperAdmin && user.UserID != b.superAdminID() {
 		b.replyText(msg, "❌ Only the Super Admin can set the moderation group.")
 		return
 	}
@@ -1283,12 +1286,19 @@ func (b *Bot) cmdListUnknownUsers(msg *tgbotapi.Message, args string, isAuthoriz
 		b.replyText(msg, fmt.Sprintf("🔨 **Batch Spam Ban Initiated**\nFound `%d` unbanned user(s) matching spam filter. Banning across all monitored groups in background...", len(matchingUsers)))
 
 		// Execute in background
+		ctx := b.getLifecycleCtx()
+		b.bgWg.Add(1)
 		go func(senderChatID int64) {
+			defer b.bgWg.Done()
 			var successCount int
 			var failCount int
 			var actionLogs []string
 
 			for i, u := range matchingUsers {
+				if ctx.Err() != nil {
+					log.Printf("[BatchBan] Cancelled during shutdown (%d/%d processed)", i, len(matchingUsers))
+					break
+				}
 				displayName := strings.TrimSpace(u.FirstName + " " + u.LastName)
 				if displayName == "" {
 					displayName = "Unknown"
@@ -1330,8 +1340,8 @@ func (b *Bot) cmdListUnknownUsers(msg *tgbotapi.Message, args string, isAuthoriz
 			b.sendChunkedText(senderChatID, summaryMsg)
 
 			// Send summary to Private Moderation Group if configured and different from sender chat
-			if b.cfg.ModerationGroupID != 0 && b.cfg.ModerationGroupID != senderChatID {
-				b.sendChunkedText(b.cfg.ModerationGroupID, summaryMsg)
+			if modGroupID := b.moderationGroupID(); modGroupID != 0 && modGroupID != senderChatID {
+				b.sendChunkedText(modGroupID, summaryMsg)
 			}
 		}(msg.Chat.ID)
 		return
@@ -1604,15 +1614,9 @@ func (b *Bot) IsUserAdminInChat(chatID int64, userID int64) bool {
 	}
 	useCache := b.mockChatMemberFunc == nil && b.api != nil
 	if useCache {
-		key := adminCacheKey{chatID: chatID, userID: userID}
-		b.adminCacheMu.RLock()
-		if b.adminCache != nil {
-			if ent, ok := b.adminCache[key]; ok && time.Now().Before(ent.expiresAt) {
-				b.adminCacheMu.RUnlock()
-				return ent.isAdmin
-			}
+		if isAdmin, ok := b.adminCache.get(chatID, userID); ok {
+			return isAdmin
 		}
-		b.adminCacheMu.RUnlock()
 	}
 
 	cm, err := b.GetChatMember(tgbotapi.GetChatMemberConfig{
@@ -1626,49 +1630,41 @@ func (b *Bot) IsUserAdminInChat(chatID int64, userID int64) bool {
 	}
 	isAdmin := cm.Status == "administrator" || cm.Status == "creator"
 	if useCache {
-		now := time.Now()
-		b.adminCacheMu.Lock()
-		if b.adminCache == nil {
-			b.adminCache = make(map[adminCacheKey]adminCacheEntry)
-		} else if len(b.adminCache) > 2048 {
-			for k, v := range b.adminCache {
-				if now.After(v.expiresAt) {
-					delete(b.adminCache, k)
-				}
-			}
-		}
-		b.adminCache[adminCacheKey{chatID: chatID, userID: userID}] = adminCacheEntry{
-			isAdmin:   isAdmin,
-			expiresAt: now.Add(5 * time.Minute),
-		}
-		b.adminCacheMu.Unlock()
+		b.adminCache.set(chatID, userID, isAdmin)
 	}
 	return isAdmin
 }
 
 func (b *Bot) invalidateAdminCache(chatID, userID int64) {
-	b.adminCacheMu.Lock()
-	if b.adminCache != nil {
-		delete(b.adminCache, adminCacheKey{chatID: chatID, userID: userID})
-	}
-	b.adminCacheMu.Unlock()
+	b.adminCache.invalidate(chatID, userID)
 }
 
 // IsUserInModGroup checks if a given user ID is a member, administrator, or creator in the configured Moderation Group.
 func (b *Bot) IsUserInModGroup(userID int64) bool {
-	if b.cfg.ModerationGroupID == 0 || userID == 0 {
+	modGroupID := b.moderationGroupID()
+	if modGroupID == 0 || userID == 0 {
 		return false
+	}
+	useCache := b.mockChatMemberFunc == nil && b.api != nil
+	if useCache {
+		if isMember, ok := b.modGroupCache.get(modGroupID, userID); ok {
+			return isMember
+		}
 	}
 	cm, err := b.GetChatMember(tgbotapi.GetChatMemberConfig{
 		ChatConfigWithUser: tgbotapi.ChatConfigWithUser{
-			ChatID: b.cfg.ModerationGroupID,
+			ChatID: modGroupID,
 			UserID: userID,
 		},
 	})
 	if err != nil {
 		return false
 	}
-	return cm.Status == "administrator" || cm.Status == "creator" || cm.Status == "member"
+	isMember := cm.Status == "administrator" || cm.Status == "creator" || cm.Status == "member"
+	if useCache {
+		b.modGroupCache.set(modGroupID, userID, isMember)
+	}
+	return isMember
 }
 
 // IsBotAdminUser checks if a given user is a Super Admin, has bot admin privileges in the DB, or is a member of the moderation/admin group.
@@ -1719,16 +1715,21 @@ func (b *Bot) sendChunkedMarkdown(chatID int64, replyToMsgID int, text string, p
 	for len(runes) > maxRunes {
 		sub := string(runes[:maxRunes])
 		splitIdx := -1
+		sepLen := 1
 		if preferDoubleNewline {
 			splitIdx = strings.LastIndex(sub, "\n\n")
+			if splitIdx != -1 {
+				sepLen = 2
+			}
 		}
 		if splitIdx == -1 {
 			splitIdx = strings.LastIndex(sub, "\n")
+			sepLen = 1
 		}
 		var chunk string
 		if splitIdx != -1 {
 			chunk = sub[:splitIdx]
-			runes = runes[len([]rune(chunk))+1:]
+			runes = runes[len([]rune(chunk))+sepLen:]
 		} else {
 			chunk = sub
 			runes = runes[maxRunes:]

@@ -135,10 +135,12 @@ func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 		}
 
 		if i < len(candidates)-1 {
+			timer := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return cachedCount
-			case <-time.After(time.Duration(delayMs) * time.Millisecond):
+			case <-timer.C:
 			}
 		}
 	}
@@ -218,7 +220,8 @@ func (b *Bot) analyzeAndStoreProfilePhoto(prof *db.UserProfile, isBanned bool, d
 	writeToDisk := dir != "" && !isBanned && !matchedBad
 	cp, saveErr := processAndSavePhotoBytesWithHash(dir, key, prof.UserID, fileID, photoBytes, shaHex, analysis, writeToDisk)
 	if saveErr != nil {
-		return analysis, nil, matchedBad, nil
+		log.Printf("[Photo Cache] Failed to save photo for user %d: %v", prof.UserID, saveErr)
+		return analysis, nil, matchedBad, saveErr
 	}
 	if matchedBad && cp != nil {
 		cp.Label = analysis.MatchLabel
@@ -308,9 +311,16 @@ func (b *Bot) enforceBadPhotoMatch(prof *db.UserProfile, analysis *detector.Phot
 		PhotoAnalysis:        analysis,
 	}
 	if results, err := b.EvaluateProfileRiskFallback(tCtx, prof); err == nil {
+		syntheticMsg := &db.Message{
+			ChatID:    0,
+			MessageID: 0,
+			UserID:    user.UserID,
+			Text:      "[PhotoCache]: Bad profile photo hash match",
+			CreatedAt: time.Now(),
+		}
 		for _, res := range results {
 			if res != nil && res.Triggered {
-				b.ExecuteActions(0, user, nil, res.Actions)
+				b.ExecuteActions(0, user, syntheticMsg, res.Actions)
 			}
 		}
 	}
@@ -347,7 +357,23 @@ func processAndSavePhotoBytesWithHash(dir, key string, userID int64, fileID stri
 	if writeToDisk {
 		safeKey := sanitizePhotoFilename(key)
 		relPath := filepath.Join(dir, fmt.Sprintf("%s.%s", safeKey, ext))
-		if err := os.WriteFile(relPath, data, 0o644); err != nil {
+		tmpFile, err := os.CreateTemp(dir, safeKey+".*.tmp")
+		if err != nil {
+			return nil, err
+		}
+		tmpName := tmpFile.Name()
+		if _, err := tmpFile.Write(data); err != nil {
+			tmpFile.Close()
+			_ = os.Remove(tmpName)
+			return nil, err
+		}
+		if err := tmpFile.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			return nil, err
+		}
+		_ = os.Chmod(tmpName, 0o644)
+		if err := os.Rename(tmpName, relPath); err != nil {
+			_ = os.Remove(tmpName)
 			return nil, err
 		}
 		cp.LocalPath = relPath

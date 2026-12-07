@@ -37,20 +37,85 @@ type Bot struct {
 	mockDownloadFileFunc func(fileID string) ([]byte, error)
 	banCheckMu           sync.Mutex
 	isBanCheckRunning    bool
-	adminCacheMu         sync.RWMutex
-	adminCache           map[adminCacheKey]adminCacheEntry
-	primaryMemberMu      sync.RWMutex
-	primaryMemberCache   map[adminCacheKey]adminCacheEntry
+	bgWg                 sync.WaitGroup
+	banRecheckMu         sync.Mutex
+	pendingBanRecheck    map[cacheKey]struct{}
+	adminCache           ttlBoolCache
+	primaryMemberCache   ttlBoolCache
+	modGroupCache        ttlBoolCache
+	mentionMemberCache   ttlBoolCache
 }
 
-type adminCacheKey struct {
+type cacheKey struct {
 	chatID int64
 	userID int64
 }
 
-type adminCacheEntry struct {
-	isAdmin   bool
+type ttlBoolEntry struct {
+	allowed   bool
 	expiresAt time.Time
+}
+
+// ttlBoolCache is a thread-safe, bounded TTL cache keyed by (chatID, userID).
+type ttlBoolCache struct {
+	mu      sync.RWMutex
+	entries map[cacheKey]ttlBoolEntry
+}
+
+const (
+	defaultBoolCacheTTL     = 5 * time.Minute
+	defaultBoolCacheMaxSize = 2048
+)
+
+func (c *ttlBoolCache) get(chatID, userID int64) (bool, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.entries == nil {
+		return false, false
+	}
+	ent, ok := c.entries[cacheKey{chatID: chatID, userID: userID}]
+	if !ok || time.Now().After(ent.expiresAt) {
+		return false, false
+	}
+	return ent.allowed, true
+}
+
+func (c *ttlBoolCache) set(chatID, userID int64, allowed bool) {
+	now := time.Now()
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[cacheKey]ttlBoolEntry)
+	} else if len(c.entries) >= defaultBoolCacheMaxSize {
+		for k, v := range c.entries {
+			if now.After(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		// Enforce a hard upper bound even if all entries are still within TTL.
+		if len(c.entries) >= defaultBoolCacheMaxSize {
+			toEvict := len(c.entries) - defaultBoolCacheMaxSize + 1
+			for k := range c.entries {
+				delete(c.entries, k)
+				toEvict--
+				if toEvict <= 0 {
+					break
+				}
+			}
+		}
+	}
+	c.entries[cacheKey{chatID: chatID, userID: userID}] = ttlBoolEntry{
+		allowed:   allowed,
+		expiresAt: now.Add(defaultBoolCacheTTL),
+	}
+	c.mu.Unlock()
+}
+
+func (c *ttlBoolCache) invalidate(chatID, userID int64) {
+	c.mu.Lock()
+	if c.entries != nil {
+		delete(c.entries, cacheKey{chatID: chatID, userID: userID})
+	}
+	c.mu.Unlock()
 }
 
 var (
@@ -687,12 +752,16 @@ func (b *Bot) FetchUserProfile(userID int64) (*db.UserProfile, error) {
 		if profile.LanguageCode == "" {
 			profile.LanguageCode = dbUser.LanguageCode
 		}
-		profile.IsPremium = dbUser.IsPremium
+		if !profile.IsPremium {
+			profile.IsPremium = dbUser.IsPremium
+		}
 	}
 
-	// Fallback to existing cached profile in DB for fields not present in Telegram response
+	// Fallback to existing cached profile in DB when GetChatFullInfo failed,
+	// or when the cached profile was just populated (<10s, e.g. rapid re-checks/tests),
+	// so cleared bios or unlinked channels are still reflected over time.
 	existing, existErr := b.db.GetUserProfile(userID)
-	if existErr == nil && existing != nil {
+	if existErr == nil && existing != nil && (errChat != nil || time.Since(existing.FetchedAt) < 10*time.Second) {
 		if profile.Bio == "" {
 			profile.Bio = existing.Bio
 		}
@@ -784,10 +853,12 @@ func (b *Bot) BackfillUserProfiles(ctx context.Context, delay time.Duration, for
 		}
 
 		if i < total-1 {
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return successCount, errorCount, ctx.Err()
-			case <-time.After(delay):
+			case <-timer.C:
 			}
 		}
 	}
@@ -818,14 +889,24 @@ func (b *Bot) Start(ctx context.Context) error {
 	b.lifecycleCtx = ctx
 	b.mu.Unlock()
 
-	// Start background retention cleaner
-	go b.cleaner.Start(ctx)
-	// Start background sleeper/delayed-profile-edit rescan loop
-	go b.StartSleeperRescanLoop(ctx)
-	// Start background 6h unposted join message cleanup loop
-	go b.StartJoinMessageCleanupLoop(ctx)
-	// Start background photo cache worker for referenced profile photos
-	go b.StartPhotoCacheLoop(ctx)
+	// Start background retention cleaner, sleeper rescan, join cleanup, and photo cache loops.
+	b.bgWg.Add(4)
+	go func() {
+		defer b.bgWg.Done()
+		b.cleaner.Start(ctx)
+	}()
+	go func() {
+		defer b.bgWg.Done()
+		b.StartSleeperRescanLoop(ctx)
+	}()
+	go func() {
+		defer b.bgWg.Done()
+		b.StartJoinMessageCleanupLoop(ctx)
+	}()
+	go func() {
+		defer b.bgWg.Done()
+		b.StartPhotoCacheLoop(ctx)
+	}()
 
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
@@ -840,10 +921,12 @@ func (b *Bot) Start(ctx context.Context) error {
 		case <-ctx.Done():
 			log.Println("[Bot] Stopping update handler (context done)...")
 			b.api.StopReceivingUpdates()
+			b.bgWg.Wait()
 			return nil
 		case update, ok := <-updates:
 			if !ok {
 				log.Println("[Bot] Updates channel closed.")
+				b.bgWg.Wait()
 				return nil
 			}
 			b.handleUpdate(update)
@@ -857,6 +940,20 @@ func (b *Bot) API() *tgbotapi.BotAPI {
 
 func (b *Bot) Config() *config.Config {
 	return b.cfg
+}
+
+func (b *Bot) superAdminID() int64 {
+	b.mu.RLock()
+	id := b.cfg.SuperAdminID
+	b.mu.RUnlock()
+	return id
+}
+
+func (b *Bot) moderationGroupID() int64 {
+	b.mu.RLock()
+	id := b.cfg.ModerationGroupID
+	b.mu.RUnlock()
+	return id
 }
 
 func (b *Bot) DB() *db.DB {
@@ -1063,13 +1160,13 @@ func trainStatisticalProfileModelFromDB(database *db.DB, minDF int) *detector.St
 			})
 		}
 	}
-	return detector.TrainStatisticalProfileModel(samples, minDF, 1.0)
+	return detector.TrainStatisticalProfileModel(samples, minDF)
 }
 
 // CheckSecondaryGroupAndPrimaryMembership verifies if the given chat is a secondary group,
 // and if so, whether the user is an active member in any configured primary group.
 func (b *Bot) CheckSecondaryGroupAndPrimaryMembership(chatID int64, userID int64) (isSecondary bool, isMemberOfPrimary bool, primaryNames string) {
-	if chatID == 0 || (b.cfg.ModerationGroupID != 0 && chatID == b.cfg.ModerationGroupID) {
+	if modGroupID := b.moderationGroupID(); chatID == 0 || (modGroupID != 0 && chatID == modGroupID) {
 		return false, false, ""
 	}
 	if b.db == nil {
@@ -1117,41 +1214,13 @@ func (b *Bot) CheckSecondaryGroupAndPrimaryMembership(chatID int64, userID int64
 }
 
 func (b *Bot) getCachedPrimaryMember(chatID, userID int64) (bool, bool) {
-	b.primaryMemberMu.RLock()
-	defer b.primaryMemberMu.RUnlock()
-	if b.primaryMemberCache == nil {
-		return false, false
-	}
-	ent, ok := b.primaryMemberCache[adminCacheKey{chatID: chatID, userID: userID}]
-	if !ok || time.Now().After(ent.expiresAt) {
-		return false, false
-	}
-	return ent.isAdmin, true
+	return b.primaryMemberCache.get(chatID, userID)
 }
 
 func (b *Bot) setCachedPrimaryMember(chatID, userID int64, isMember bool) {
-	now := time.Now()
-	b.primaryMemberMu.Lock()
-	if b.primaryMemberCache == nil {
-		b.primaryMemberCache = make(map[adminCacheKey]adminCacheEntry)
-	} else if len(b.primaryMemberCache) > 2048 {
-		for k, v := range b.primaryMemberCache {
-			if now.After(v.expiresAt) {
-				delete(b.primaryMemberCache, k)
-			}
-		}
-	}
-	b.primaryMemberCache[adminCacheKey{chatID: chatID, userID: userID}] = adminCacheEntry{
-		isAdmin:   isMember,
-		expiresAt: now.Add(5 * time.Minute),
-	}
-	b.primaryMemberMu.Unlock()
+	b.primaryMemberCache.set(chatID, userID, isMember)
 }
 
 func (b *Bot) invalidatePrimaryMemberCache(chatID, userID int64) {
-	b.primaryMemberMu.Lock()
-	if b.primaryMemberCache != nil {
-		delete(b.primaryMemberCache, adminCacheKey{chatID: chatID, userID: userID})
-	}
-	b.primaryMemberMu.Unlock()
+	b.primaryMemberCache.invalidate(chatID, userID)
 }
