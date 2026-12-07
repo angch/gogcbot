@@ -272,6 +272,11 @@ func (d *Detector) ValidateAgainstKnownGoodAndBad(database *db.DB) (*KnownDataVa
 			if err != nil {
 				return
 			}
+			if len(resList) == 0 {
+				if fbList, fbErr := d.EvaluateFallback(ctx); fbErr == nil {
+					resList = fbList
+				}
+			}
 			for _, res := range resList {
 				if res != nil && res.Triggered {
 					*dst = append(*dst, RuleMatchViolation{
@@ -367,6 +372,11 @@ func (d *Detector) ValidateAgainstKnownGoodAndBad(database *db.DB) (*KnownDataVa
 		}
 
 		if resList, err := d.Evaluate(badCtx); err == nil {
+			if len(resList) == 0 {
+				if fbList, fbErr := d.EvaluateFallback(badCtx); fbErr == nil {
+					resList = fbList
+				}
+			}
 			for _, res := range resList {
 				if res != nil && res.Triggered {
 					report.KnownBadMatches = append(report.KnownBadMatches, RuleMatchViolation{
@@ -451,6 +461,11 @@ func (d *Detector) getTriggerName(id string) string {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	for _, t := range d.triggers {
+		if t != nil && t.ID() == id {
+			return t.Name()
+		}
+	}
+	for _, t := range d.fallbackTriggers {
 		if t != nil && t.ID() == id {
 			return t.Name()
 		}

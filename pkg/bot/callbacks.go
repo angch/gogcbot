@@ -99,6 +99,7 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 			b.answerCallback(cb.ID, fmt.Sprintf("Error adding to known bad: %v", err), true)
 			return
 		}
+		b.RefreshDetector()
 
 		b.answerCallback(cb.ID, fmt.Sprintf("✅ Added user %d (@%s) to Known Bad dataset!", targetUser.UserID, targetUser.Username), false)
 		b.updateModCardText(cb.Message, "🏷️ Added to Known Bad", modIdentifier, fmt.Sprintf("Patterns added to Known Bad dataset by %s.", modIdentifier))

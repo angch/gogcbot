@@ -7,8 +7,9 @@ import (
 
 // Detector manages a collection of registered triggers and runs them against message context.
 type Detector struct {
-	triggers []Trigger
-	mu       sync.RWMutex
+	triggers         []Trigger
+	fallbackTriggers []Trigger
+	mu               sync.RWMutex
 }
 
 // NewDetector constructs a new Detector initialized with the provided triggers.
@@ -33,6 +34,15 @@ func (d *Detector) RegisterTrigger(t Trigger) {
 	}
 }
 
+// RegisterFallbackTrigger registers a fallback Trigger evaluated only when primary triggers do not fire.
+func (d *Detector) RegisterFallbackTrigger(t Trigger) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t != nil {
+		d.fallbackTriggers = append(d.fallbackTriggers, t)
+	}
+}
+
 // Triggers returns a copy of all currently registered triggers.
 func (d *Detector) Triggers() []Trigger {
 	d.mu.RLock()
@@ -42,13 +52,27 @@ func (d *Detector) Triggers() []Trigger {
 	return tCopy
 }
 
-// Evaluate runs all enabled triggers against the context and returns all triggered results.
+// Evaluate runs all enabled primary triggers against the context and returns all triggered results.
 func (d *Detector) Evaluate(ctx *TriggerContext) ([]*TriggerResult, error) {
 	d.mu.RLock()
-	defer d.mu.RUnlock()
+	triggers := make([]Trigger, len(d.triggers))
+	copy(triggers, d.triggers)
+	d.mu.RUnlock()
+	return evaluateTriggerList(triggers, ctx)
+}
 
+// EvaluateFallback runs all enabled fallback triggers against the context.
+func (d *Detector) EvaluateFallback(ctx *TriggerContext) ([]*TriggerResult, error) {
+	d.mu.RLock()
+	triggers := make([]Trigger, len(d.fallbackTriggers))
+	copy(triggers, d.fallbackTriggers)
+	d.mu.RUnlock()
+	return evaluateTriggerList(triggers, ctx)
+}
+
+func evaluateTriggerList(triggers []Trigger, ctx *TriggerContext) ([]*TriggerResult, error) {
 	var results []*TriggerResult
-	for _, t := range d.triggers {
+	for _, t := range triggers {
 		if !t.IsEnabled() {
 			continue
 		}

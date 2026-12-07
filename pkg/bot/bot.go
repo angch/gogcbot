@@ -826,10 +826,19 @@ func (b *Bot) BotUser() tgbotapi.User {
 }
 
 func (b *Bot) Detector() *detector.Detector {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.detector == nil {
 		b.detector = BuildDetector(b.cfg, b.db)
 	}
 	return b.detector
+}
+
+// RefreshDetector rebuilds the detector pipeline (retraining statistical_profile from DB).
+func (b *Bot) RefreshDetector() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.detector = BuildDetector(b.cfg, b.db)
 }
 
 // ValidateRulesAgainstHighRepUsers validates all registered detector rules against users with reputation > minRep (default 40).
@@ -916,6 +925,10 @@ func BuildDetector(cfg *config.Config, database *db.DB) *detector.Detector {
 		if model := trainStatisticalProfileModelFromDB(database, cfg.Detector.StatisticalProfile.MinDF); model != nil {
 			det.RegisterTrigger(detector.NewStatisticalProfileTrigger(cfg.Detector.StatisticalProfile, model))
 		}
+	}
+
+	if cfg.Detector.ProfileRisk.Enabled {
+		det.RegisterFallbackTrigger(detector.NewProfileRiskTrigger(cfg.Detector.ProfileRisk))
 	}
 
 	return det

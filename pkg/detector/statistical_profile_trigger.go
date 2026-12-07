@@ -83,6 +83,9 @@ func TrainStatisticalProfileModel(samples []ProfileSample, minDF int, alpha floa
 	for f, c := range df {
 		if c >= minDF {
 			m.vocab[f] = true
+		} else {
+			delete(m.badCounts, f)
+			delete(m.goodCounts, f)
 		}
 	}
 	return m
