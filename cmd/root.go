@@ -25,5 +25,8 @@ func Execute() {
 }
 
 func init() {
+	cobra.OnInitialize(func() {
+		loadDotEnv(".env")
+	})
 	rootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "config.yaml", "config file path (default is config.yaml)")
 }

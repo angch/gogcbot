@@ -13,7 +13,9 @@ gogcbot.exe
 # Data
 *.csv
 
-# Local Config
+# Local Config & Secrets
+.env
+.env.*
 config.yaml
 test_config.yaml
 
