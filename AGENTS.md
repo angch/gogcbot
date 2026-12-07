@@ -16,5 +16,6 @@ Use **Conventional / Semantic Commits**:
 Run:
 ```bash
 go test ./...
+go tool govulncheck ./...
 ./gogcbot validate-rules
 ```
