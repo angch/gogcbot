@@ -1,0 +1,17 @@
+[Unit]
+Description=GoGCBot Telegram Moderation Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/angch/project/gogcbot
+EnvironmentFile=-%h/.config/gogcbot/env
+ExecStart=/home/angch/project/gogcbot/gogcbot run --config /home/angch/project/gogcbot/config.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target
