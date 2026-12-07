@@ -319,7 +319,7 @@ You can run `gogcbot` as a background system service that starts automatically o
 ./gogcbot service uninstall
 ```
 
-For Linux `systemd` user supervision with single-instance file locking (`gogcbot.db.lock`), `SIGHUP` reload (`systemctl --user reload gogcbot`), and automatic 30s binary-change self-restart, see [contrib/gogcbot.service](file:///home/angch/project/gogcbot/contrib/gogcbot.service):
+For Linux `systemd` user supervision with single-instance file locking (`gogcbot.db.lock`), `SIGHUP` reload (`systemctl --user reload gogcbot`), and automatic 30s binary-change self-restart, see [contrib/gogcbot.service](file:///home/angch/project/gogcbot/contrib/gogcbot.service) (set `telegram_token` in `config.yaml` or `GOGCBOT_TELEGRAM_TOKEN=...` in `~/.config/gogcbot/env`):
 
 ```bash
 mkdir -p ~/.config/systemd/user

@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/angch/gogcbot/pkg/bot"
 	svcpkg "github.com/angch/gogcbot/pkg/service"
 	"github.com/kardianos/service"
 	"github.com/spf13/cobra"
@@ -29,8 +30,8 @@ var runCmd = &cobra.Command{
 			return svc.Run()
 		}
 
-		log.Println("[Main] Loading configuration and initializing bot...")
-		_, database, b, dbPath, err := openBot(cfgFile)
+		log.Println("[Main] Loading configuration and opening database...")
+		cfg, database, dbPath, err := openConfigAndDB(cfgFile)
 		if err != nil {
 			return err
 		}
@@ -41,11 +42,25 @@ var runCmd = &cobra.Command{
 			return err
 		}
 
+		if cfg.TelegramToken == "" {
+			releaseLock()
+			_ = database.Close()
+			return fmt.Errorf("telegram_token is missing in configuration file '%s' (or GOGCBOT_TELEGRAM_TOKEN env variable)", cfgFile)
+		}
+
 		log.Println("[Main] Performing database auto-migrations...")
 		if err := database.AutoMigrate(); err != nil {
 			releaseLock()
 			_ = database.Close()
 			return fmt.Errorf("failed auto-migrating database schema: %w", err)
+		}
+
+		log.Println("[Main] Initializing Telegram Bot engine...")
+		b, err := bot.NewBot(cfg, database)
+		if err != nil {
+			releaseLock()
+			_ = database.Close()
+			return fmt.Errorf("failed to initialize Telegram bot engine: %w", err)
 		}
 		b.SetCfgPath(cfgFile)
 
