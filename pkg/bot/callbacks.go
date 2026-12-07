@@ -128,18 +128,13 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 
 	switch action {
 	case "approve":
-		if flag.Status != "pending" {
-			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+		if err := b.db.ResolveFlaggedPost(flagID, "approved", modUser.ID); err != nil {
+			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
 			return
 		}
-
 		newRep, err := b.db.AdjustReputation(user.UserID, b.cfg.Reputation.ApproveBonus, "Approved by moderator", modUser.ID)
 		if err != nil {
 			b.answerCallback(cb.ID, fmt.Sprintf("Failed to adjust reputation: %v", err), true)
-			return
-		}
-		if err := b.db.ResolveFlaggedPost(flagID, "approved", modUser.ID); err != nil {
-			b.answerCallback(cb.ID, fmt.Sprintf("Failed to resolve flag: %v", err), true)
 			return
 		}
 
@@ -147,8 +142,8 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		b.updateModCardText(cb.Message, "✅ Approved", modIdentifier, fmt.Sprintf("Approved by %s. Bonus +%d Rep awarded (New Rep: %d).", modIdentifier, b.cfg.Reputation.ApproveBonus, newRep))
 
 	case "delete":
-		if flag.Status != "pending" {
-			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+		if err := b.db.ResolveFlaggedPost(flagID, "deleted", modUser.ID); err != nil {
+			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
 			return
 		}
 		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
@@ -160,17 +155,13 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 			b.answerCallback(cb.ID, fmt.Sprintf("Failed to adjust reputation: %v", err), true)
 			return
 		}
-		if err := b.db.ResolveFlaggedPost(flagID, "deleted", modUser.ID); err != nil {
-			b.answerCallback(cb.ID, fmt.Sprintf("Failed to resolve flag: %v", err), true)
-			return
-		}
 
 		b.answerCallback(cb.ID, fmt.Sprintf("🗑️ Post deleted & -%d Rep deducted.", b.cfg.Reputation.DeletePenalty), false)
 		b.updateModCardText(cb.Message, "🗑️ Deleted", modIdentifier, fmt.Sprintf("Post deleted by %s. Deducted -%d Rep (New Rep: %d).", modIdentifier, b.cfg.Reputation.DeletePenalty, newRep))
 
 	case "warn":
-		if flag.Status != "pending" {
-			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+		if err := b.db.ResolveFlaggedPost(flagID, "warned", modUser.ID); err != nil {
+			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
 			return
 		}
 		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
@@ -184,16 +175,13 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		if err != nil {
 			log.Printf("[Callback] Failed to adjust reputation for user %d: %v", user.UserID, err)
 		}
-		if err := b.db.ResolveFlaggedPost(flagID, "warned", modUser.ID); err != nil {
-			log.Printf("[Callback] Failed to resolve flag %d: %v", flagID, err)
-		}
 
 		b.answerCallback(cb.ID, fmt.Sprintf("⚠️ User warned, post deleted & -%d Rep deducted.", b.cfg.Reputation.WarnPenalty), false)
 		b.updateModCardText(cb.Message, "⚠️ Warned", modIdentifier, fmt.Sprintf("Warned by %s. Total Warnings: %d. Deducted -%d Rep (New Rep: %d).", modIdentifier, warns, b.cfg.Reputation.WarnPenalty, newRep))
 
 	case "mute":
-		if flag.Status != "pending" {
-			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+		if err := b.db.ResolveFlaggedPost(flagID, "muted", modUser.ID); err != nil {
+			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
 			return
 		}
 		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
@@ -208,16 +196,13 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		if err != nil {
 			log.Printf("[Callback] Failed to adjust reputation for user %d: %v", user.UserID, err)
 		}
-		if err := b.db.ResolveFlaggedPost(flagID, "muted", modUser.ID); err != nil {
-			log.Printf("[Callback] Failed to resolve flag %d: %v", flagID, err)
-		}
 
 		b.answerCallback(cb.ID, fmt.Sprintf("🔇 User muted 24h, post deleted & -%d Rep.", b.cfg.Reputation.MutePenalty), false)
 		b.updateModCardText(cb.Message, "🔇 Muted 24h", modIdentifier, fmt.Sprintf("Muted 24h by %s (%s). Deducted -%d Rep (New Rep: %d).", modIdentifier, muteResult, b.cfg.Reputation.MutePenalty, newRep))
 
 	case "ban":
-		if flag.Status != "pending" {
-			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
+		if err := b.db.ResolveFlaggedPost(flagID, "banned", modUser.ID); err != nil {
+			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
 			return
 		}
 		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
@@ -232,9 +217,6 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		newRep, err := b.db.AdjustReputation(user.UserID, -b.cfg.Reputation.BanPenalty, "Banned by moderator", modUser.ID)
 		if err != nil {
 			log.Printf("[Callback] Failed to adjust reputation for user %d: %v", user.UserID, err)
-		}
-		if err := b.db.ResolveFlaggedPost(flagID, "banned", modUser.ID); err != nil {
-			log.Printf("[Callback] Failed to resolve flag %d: %v", flagID, err)
 		}
 
 		b.answerCallback(cb.ID, "🚫 User banned across all monitored groups!", false)

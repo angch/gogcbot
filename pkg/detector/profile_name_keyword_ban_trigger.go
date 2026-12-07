@@ -141,6 +141,7 @@ func ProfileNameKeywordBanScore(name string, keywords []string) int {
 		return 0
 	}
 	norm := NormalizeProfileName(name)
+	compact := stripNameSeparators(norm)
 	score := 0
 	seen := map[string]bool{}
 	for _, kw := range keywords {
@@ -151,7 +152,24 @@ func ProfileNameKeywordBanScore(name string, keywords []string) int {
 		seen[kn] = true
 		if strings.Contains(norm, kn) {
 			score += 3
+			continue
+		}
+		if !strings.ContainsAny(kn, "./") {
+			if ckn := stripNameSeparators(kn); ckn != "" && strings.Contains(compact, ckn) {
+				score += 3
+			}
 		}
 	}
 	return score
+}
+
+func stripNameSeparators(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == ' ' || r == '.' || r == '_' || r == '-' || r == '/' || r == '|' || r == '·' || r == '•' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

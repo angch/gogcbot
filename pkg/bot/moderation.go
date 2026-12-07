@@ -221,19 +221,31 @@ func (b *Bot) DeleteRecentMessagesForUser(userID int64, currentChatID ...int64) 
 				log.Printf("[Bot Error] Failed to delete message %d in chat %d for banned user %d: %v", m.MessageID, m.ChatID, userID, err)
 			}
 		}
-		// If this was a forwarded message, also delete the original message that was forwarded
+		// If this was a forwarded message, also delete the original message only if owned by the banned user
 		if m.ForwardFromMsgID > 0 {
-			origChatID := m.ForwardFromChatID
-			if origChatID == 0 {
-				origChatID = m.ChatID
-			}
-			if origChatID < 0 {
-				log.Printf("[Bot Action] Deleting original message %d in chat %d that was forwarded by banned user %d", m.ForwardFromMsgID, origChatID, userID)
-				if err := b.DeleteGroupMessage(origChatID, m.ForwardFromMsgID); err != nil {
-					log.Printf("[Bot Error] Non-fatal: failed to delete original forwarded message %d in chat %d: %v", m.ForwardFromMsgID, origChatID, err)
-				}
-			}
+			b.deleteForwardedOriginalIfOwned(m.ChatID, m.ForwardFromChatID, m.ForwardFromMsgID, userID)
 		}
+	}
+}
+
+func (b *Bot) deleteForwardedOriginalIfOwned(chatID, fwdChatID int64, fwdMsgID int, userID int64) {
+	if fwdMsgID <= 0 || b.db == nil {
+		return
+	}
+	origChatID := fwdChatID
+	if origChatID == 0 {
+		origChatID = chatID
+	}
+	if origChatID >= 0 {
+		return
+	}
+	origMsg, err := b.db.GetMessage(origChatID, fwdMsgID)
+	if err != nil || origMsg == nil || origMsg.UserID != userID {
+		return
+	}
+	log.Printf("[Bot Action] Deleting original message %d in chat %d that was forwarded by banned user %d", fwdMsgID, origChatID, userID)
+	if err := b.DeleteGroupMessage(origChatID, fwdMsgID); err != nil {
+		log.Printf("[Bot Error] Non-fatal: failed to delete original forwarded message %d in chat %d: %v", fwdMsgID, origChatID, err)
 	}
 }
 
@@ -352,10 +364,23 @@ func (b *Bot) BanUserAcrossAllGroups(userID int64, currentChatID ...int64) error
 			continue
 		}
 		// For recursively associated accounts (other than the root target being explicitly banned),
-		// do not ban protected/admin/whitelisted users
-		if targetID != userID && b.isProtectedUser(targetID) {
-			log.Printf("[Bot] Skipping recursive ban for protected user %d", targetID)
-			continue
+		// do not ban protected/admin/whitelisted users or group admins.
+		if targetID != userID {
+			if b.isProtectedUser(targetID) {
+				log.Printf("[Bot] Skipping recursive ban for protected user %d", targetID)
+				continue
+			}
+			isGroupAdm := false
+			for cid := range chatIDs {
+				if cid < 0 && b.IsUserAdminInChat(cid, targetID) {
+					isGroupAdm = true
+					break
+				}
+			}
+			if isGroupAdm {
+				log.Printf("[Bot] Skipping recursive ban for group admin %d", targetID)
+				continue
+			}
 		}
 
 		log.Printf("[Bot] Recursively banning user/bot %d across all groups (triggered by user %d)", targetID, userID)

@@ -4224,7 +4224,7 @@ func TestRecursiveBan_UserAndInvitedBotsWithForwardedMessage(t *testing.T) {
 	// 4. Verify API calls made:
 	// - Message 67071 (forwarded spam) was deleted
 	// - Message 67070 (tag message) was deleted
-	// - Original message 12345 in channel -100999888 was deleted!
+	// - Unowned original message 12345 in external channel -100999888 was NOT deleted
 
 	if !deletedGroupMsg67071 {
 		t.Errorf("expected forwarded spam message 67071 to be deleted in group %d", groupChatID)
@@ -4232,8 +4232,8 @@ func TestRecursiveBan_UserAndInvitedBotsWithForwardedMessage(t *testing.T) {
 	if !deletedGroupMsg67070 {
 		t.Errorf("expected inviter message 67070 to be deleted in group %d", groupChatID)
 	}
-	if !deletedOriginalFwdMsg {
-		t.Errorf("expected original message 12345 in spam channel %d to be deleted", channelChatID)
+	if deletedOriginalFwdMsg {
+		t.Errorf("expected unowned original message 12345 in external channel %d NOT to be deleted", channelChatID)
 	}
 }
 

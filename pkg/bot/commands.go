@@ -29,7 +29,8 @@ func (b *Bot) handleCommand(msg *tgbotapi.Message, user *db.User) bool {
 	isGroupAdmin := (msg.Chat.IsGroup() || msg.Chat.IsSuperGroup()) && b.IsUserAdminInChat(msg.Chat.ID, user.UserID)
 	isBotAdmin := user.IsAdmin
 	isModGroupMember := b.moderationGroupID() != 0 && b.IsUserInModGroup(user.UserID)
-	isAuthorized := isSuperAdmin || isModGroup || isGroupAdmin || isBotAdmin || isModGroupMember
+	isBotAuthorized := isSuperAdmin || isModGroup || isBotAdmin || isModGroupMember
+	isAuthorized := isBotAuthorized || isGroupAdmin
 
 	// Ignore all commands from non-admin users (log silently and do not reply)
 	// Exception: /setsuperadmin can be executed by the first user if super_admin_id is not yet set (0)
@@ -52,13 +53,13 @@ func (b *Bot) handleCommand(msg *tgbotapi.Message, user *db.User) bool {
 	case "setmodgroup":
 		b.cmdSetModGroup(msg, user, isSuperAdmin)
 	case "addgroup":
-		b.cmdAddGroup(msg, isAuthorized)
+		b.cmdAddGroup(msg, isBotAuthorized)
 	case "removegroup":
-		b.cmdRemoveGroup(msg, isAuthorized)
+		b.cmdRemoveGroup(msg, isBotAuthorized)
 	case "setprimarygroup", "setprimary":
-		b.cmdSetPrimaryGroup(msg, args, isAuthorized)
+		b.cmdSetPrimaryGroup(msg, args, isBotAuthorized)
 	case "setsecondarygroup", "setsecondary":
-		b.cmdSetSecondaryGroup(msg, args, isAuthorized)
+		b.cmdSetSecondaryGroup(msg, args, isBotAuthorized)
 	case "listgroups":
 		b.cmdListGroups(msg, isAuthorized)
 	case "checkperms":
@@ -70,9 +71,9 @@ func (b *Bot) handleCommand(msg *tgbotapi.Message, user *db.User) bool {
 	case "fetchprofile", "profile":
 		b.cmdFetchProfile(msg, args, isAuthorized)
 	case "backfillprofiles", "backfillprofile":
-		b.cmdBackfillProfiles(msg, args, isAuthorized)
+		b.cmdBackfillProfiles(msg, args, isBotAuthorized)
 	case "rep":
-		b.cmdRep(msg, user, args, isAuthorized)
+		b.cmdRep(msg, user, args, isBotAuthorized)
 	case "warn":
 		b.cmdWarn(msg, user, args, isAuthorized)
 	case "resetwarns", "resetwarn", "unwarn", "clearwarns":
@@ -80,23 +81,23 @@ func (b *Bot) handleCommand(msg *tgbotapi.Message, user *db.User) bool {
 	case "mute":
 		b.cmdMute(msg, user, args, isAuthorized)
 	case "ban":
-		b.cmdBan(msg, user, args, isAuthorized)
+		b.cmdBan(msg, user, args, isBotAuthorized)
 	case "unban":
-		b.cmdUnban(msg, args, isAuthorized)
+		b.cmdUnban(msg, args, isBotAuthorized)
 	case "promote":
-		b.cmdPromote(msg, user, args, isAuthorized)
+		b.cmdPromote(msg, user, args, isBotAuthorized)
 	case "demote", "removeadmin":
 		b.cmdDemote(msg, user, args, isSuperAdmin)
 	case "listusers", "users":
-		b.cmdListUsers(msg, isAuthorized)
+		b.cmdListUsers(msg, isBotAuthorized)
 	case "listunknownusers", "unknownusers", "listspambios", "spambios", "listspambiousers", "spambiousers", "spamusers":
-		b.cmdListUnknownUsers(msg, args, isAuthorized)
+		b.cmdListUnknownUsers(msg, args, isBotAuthorized)
 	case "rescanusers", "rescan", "rescanprofiles":
-		b.cmdRescanUsers(msg, args, isAuthorized)
+		b.cmdRescanUsers(msg, args, isBotAuthorized)
 	case "bancheck", "checkbans", "verifybans":
-		b.cmdBanCheck(msg, args, isAuthorized)
+		b.cmdBanCheck(msg, args, isBotAuthorized)
 	case "cleanup":
-		b.cmdCleanup(msg, isAuthorized)
+		b.cmdCleanup(msg, isBotAuthorized)
 	case "getdb", "backup", "db", "dumpdb", "downloaddb":
 		b.cmdGetDB(msg, user)
 	default:

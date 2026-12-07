@@ -787,7 +787,7 @@ func (b *Bot) FetchUserProfile(userID int64) (*db.UserProfile, error) {
 
 	if errChat != nil && errPhotos != nil {
 		// If we already have a cached profile in DB with bio/photo, return it rather than overwriting with empty
-		if existErr == nil && existing != nil && (existing.Bio != "" || existing.PersonalChatTitle != "") {
+		if existErr == nil && existing != nil && (existing.Bio != "" || existing.PersonalChatTitle != "" || existing.BusinessIntro != "" || existing.HasPhoto) {
 			return existing, fmt.Errorf("user profile not found on Telegram: returning cached profile (chat err: %v, photos err: %v)", errChat, errPhotos)
 		}
 		profile.NotFound = true
@@ -1107,7 +1107,7 @@ func BuildDetector(cfg *config.Config, database *db.DB) *detector.Detector {
 
 func trainStatisticalProfileModelFromDB(database *db.DB, minDF int) *detector.StatisticalProfileModel {
 	photoByUID := make(map[int64]*detector.PhotoAnalysis)
-	if cached, err := database.ListCachedPhotos("cached", "", 2000); err == nil {
+	if cached, err := database.ListCachedPhotos("", "", 2000); err == nil {
 		for _, cp := range cached {
 			if cp.UserID == 0 {
 				continue
@@ -1232,8 +1232,12 @@ func (b *Bot) CheckSecondaryGroupAndPrimaryMembership(chatID int64, userID int64
 				UserID: userID,
 			},
 		})
-		isMem := err == nil && (cm.Status == "member" || cm.Status == "administrator" || cm.Status == "creator" || cm.Status == "restricted")
-		if useCache && err == nil {
+		if err != nil {
+			// Fail open on transient Telegram API errors so primary members are never banned on lookup failures.
+			return false, true, ""
+		}
+		isMem := cm.Status == "member" || cm.Status == "administrator" || cm.Status == "creator" || cm.Status == "restricted"
+		if useCache {
 			b.setCachedPrimaryMember(pg.ChatID, userID, isMem)
 		}
 		if isMem {

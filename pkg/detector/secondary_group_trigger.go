@@ -36,7 +36,7 @@ func (t *SecondaryGroupTrigger) IsEnabled() bool {
 }
 
 func (t *SecondaryGroupTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, error) {
-	if !t.IsEnabled() || !MatchesLowRepCohort(ctx, t.cfg.MaxReputation, 0, false) {
+	if !t.IsEnabled() || !MatchesLowRepCohort(ctx, t.cfg.MaxReputation, 5, true) {
 		return &TriggerResult{Triggered: false}, nil
 	}
 

@@ -184,6 +184,7 @@ func (m *StatisticalProfileModel) PredictBadProbWithReasons(s ProfileSample, top
 	}
 	sumW := 0.0
 	matched := 0
+	textMatched := 0
 	type featWeight struct {
 		feat   string
 		weight float64
@@ -194,12 +195,15 @@ func (m *StatisticalProfileModel) PredictBadProbWithReasons(s ProfileSample, top
 			w := m.weights[f]
 			sumW += w
 			matched++
+			if strings.HasPrefix(f, "w:") || strings.HasPrefix(f, "g2:") || strings.HasPrefix(f, "g3:") {
+				textMatched++
+			}
 			if topK > 0 && w > 0 {
 				topPos = append(topPos, featWeight{feat: f, weight: w})
 			}
 		}
 	}
-	if matched < 3 {
+	if textMatched < 3 {
 		return 0.5, nil
 	}
 	z := m.bias + sumW/math.Sqrt(float64(matched))
@@ -289,7 +293,7 @@ func scanTextSignals(text string) textSignals {
 		return sig
 	}
 	lower := strings.ToLower(text)
-	sig.hasURL = strings.Contains(lower, "t.me/") || strings.Contains(lower, "wa.me/") || strings.Contains(lower, "http")
+	sig.hasURL = containsDomainToken(lower, "t.me/") || containsDomainToken(lower, "wa.me/") || strings.Contains(lower, "http://") || strings.Contains(lower, "https://")
 	sig.hasHandle = strings.Contains(lower, "@")
 
 	hasCJK, hasLat := false, false
@@ -350,7 +354,7 @@ func extractProfileFeatureSet(s ProfileSample) map[string]bool {
 		featSet["st:high_sep_density"] = true
 	}
 
-	// Visual / avatar signals (supporting features only; never trigger standalone without text evidence).
+	// Visual / avatar signals persisted in cached_photos (zero train/serve skew).
 	if s.HasPhoto {
 		if s.PhotoCount == 1 {
 			featSet["img:single_photo"] = true
@@ -371,36 +375,18 @@ func extractProfileFeatureSet(s ProfileSample) map[string]bool {
 		if s.Photo.EdgeDensity >= 0.25 {
 			featSet["img:edge_high"] = true
 		}
-		if s.Photo.BimodalRatio >= 0.40 {
-			featSet["img:bimodal_high"] = true
-		}
-		if s.Photo.SkinToneRatio >= 0.25 {
-			featSet["img:skin_high"] = true
-		}
-		if s.Photo.AxisAlignedEdgeRatio >= 0.75 {
-			featSet["img:axis_aligned"] = true
-		}
-		if s.Photo.GrayscaleRatio >= 0.85 {
-			featSet["img:grayscale"] = true
-		}
-		if s.Photo.Top3ColorRatio >= 0.70 {
-			featSet["img:flat_palette"] = true
-		}
-		if s.Photo.HasQRPattern {
-			featSet["img:qr_pattern"] = true
-		}
 	}
 	return featSet
 }
 
 // hasDisplayNameSignal reports whether a display name carries explicit solicitation
-// or obfuscation signals (URLs, handles, high separator density, or mixed CJK+Latin).
+// signals (URLs or @handles). Mixed script or punctuation alone is not sufficient.
 func hasDisplayNameSignal(displayName string) bool {
 	if displayName == "" {
 		return false
 	}
 	sig := scanTextSignals(displayName)
-	return sig.hasURL || sig.hasHandle || sig.hasMixed || sig.highSepDen
+	return sig.hasURL || sig.hasHandle
 }
 
 func stripStatisticalSeparators(s string) string {

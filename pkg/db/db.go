@@ -25,6 +25,8 @@ import (
 var (
 	// ErrAlreadyFlagged indicates a message already has a pending moderation review flag.
 	ErrAlreadyFlagged = errors.New("message is already flagged for moderation review")
+	// ErrFlagAlreadyResolved indicates a flagged post was already resolved concurrently or earlier.
+	ErrFlagAlreadyResolved = errors.New("flag is already resolved")
 )
 
 type badDHashEntry struct {
@@ -579,6 +581,7 @@ func (d *DB) AutoMigrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_latency_events_created ON latency_events(created_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE);`,
 		`CREATE INDEX IF NOT EXISTS idx_user_profiles_username_nocase ON user_profiles(username COLLATE NOCASE);`,
+		`CREATE INDEX IF NOT EXISTS idx_flagged_posts_user_status ON flagged_posts(user_id, status);`,
 	}
 
 	var userVersion int
@@ -706,6 +709,7 @@ func (d *DB) InitSchema() error {
 
 	CREATE INDEX IF NOT EXISTS idx_flagged_posts_status ON flagged_posts(status);
 	CREATE INDEX IF NOT EXISTS idx_flagged_posts_chat_msg ON flagged_posts(group_chat_id, group_message_id);
+	CREATE INDEX IF NOT EXISTS idx_flagged_posts_user_status ON flagged_posts(user_id, status);
 
 	CREATE TABLE IF NOT EXISTS reputation_logs (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1586,14 +1590,13 @@ func (d *DB) CreateFlaggedPost(chatID int64, messageID int, userID int64, reason
 		} else if err != sql.ErrNoRows {
 			return nil, err
 		}
-	}
-	if userID > 0 {
+	} else if userID > 0 {
 		var existingID int64
 		err := d.QueryRow(`
 			SELECT id FROM flagged_posts
-			WHERE user_id = ? AND status = 'pending'
+			WHERE group_chat_id = ? AND user_id = ? AND group_message_id = 0 AND status = 'pending'
 			LIMIT 1
-		`, userID).Scan(&existingID)
+		`, chatID, userID).Scan(&existingID)
 		if err == nil {
 			return nil, ErrAlreadyFlagged
 		} else if err != sql.ErrNoRows {
@@ -1731,12 +1734,18 @@ func (d *DB) UpdateFlagModMessageID(flagID int64, modMsgID int) error {
 
 func (d *DB) ResolveFlaggedPost(flagID int64, status string, resolvedBy int64) error {
 	now := time.Now()
-	_, err := d.Exec(`
+	res, err := d.Exec(`
 		UPDATE flagged_posts 
 		SET status = ?, resolved_at = ?, resolved_by = ? 
-		WHERE id = ?
+		WHERE id = ? AND status = 'pending'
 	`, status, now, resolvedBy, flagID)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrFlagAlreadyResolved
+	}
+	return nil
 }
 
 func (d *DB) GetFlaggedPost(flagID int64) (*FlaggedPost, error) {
@@ -3761,12 +3770,55 @@ func MatchSpamBio(bio string, customKeywords ...string) (bool, []string) {
 	return len(matched) > 0, matched
 }
 
+func isPureASCIIAlpha(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func foldDBText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		switch r {
+		case 'а':
+			r = 'a'
+		case 'е':
+			r = 'e'
+		case 'о', 'О', '〇', '零':
+			r = '0'
+		case 'р':
+			r = 'p'
+		case 'с':
+			r = 'c'
+		case 'х':
+			r = 'x'
+		case 'у':
+			r = 'y'
+		}
+		b.WriteRune(r)
+	}
+	return strings.ToLower(b.String())
+}
+
 func containsKeywordMatch(text, kw string) bool {
-	lowerText := strings.ToLower(text)
-	lowerKw := strings.ToLower(strings.TrimSpace(kw))
+	lowerText := foldDBText(text)
+	lowerKw := foldDBText(strings.TrimSpace(kw))
 	if lowerKw == "" {
 		return false
 	}
+	asciiWord := isPureASCIIAlpha(lowerKw) && len(lowerKw) >= 3
 	start := 0
 	for {
 		idx := strings.Index(lowerText[start:], lowerKw)
@@ -3781,11 +3833,20 @@ func containsKeywordMatch(text, kw string) bool {
 				continue
 			}
 		}
+		if asciiWord {
+			leftOK := actualIdx == 0 || !unicode.IsLetter(rune(lowerText[actualIdx-1]))
+			end := actualIdx + len(lowerKw)
+			rightOK := end >= len(lowerText) || !unicode.IsLetter(rune(lowerText[end]))
+			if !leftOK || !rightOK {
+				start = actualIdx + len(lowerKw)
+				continue
+			}
+		}
 		return true
 	}
 	// Fallback: strip delimiter/punctuation obfuscation (e.g. "水..果..七...折", "走/私/水/果/机")
-	// for non-URL/domain keywords.
-	if !strings.ContainsAny(lowerKw, "./") {
+	// for non-URL/domain keywords (skip pure short ASCII words to avoid gluing benign words).
+	if !strings.ContainsAny(lowerKw, "./") && !asciiWord {
 		strippedKw := stripSpamSeparators(lowerKw)
 		if strippedKw != "" && strings.Contains(stripSpamSeparators(lowerText), strippedKw) {
 			return true
@@ -5093,8 +5154,8 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 	if len(dhashHex) == 16 {
 		if v, err := strconv.ParseUint(dhashHex, 16, 64); err == nil {
 			// Skip low-entropy (nearly blank/flat-color) dHashes from fuzzy matching
-			// to prevent false-positive collisions on solid-color avatars.
-			if ones := bits.OnesCount64(v); ones >= 8 && ones <= 56 {
+			// to prevent false-positive collisions on solid-color/smooth-gradient avatars.
+			if ones := bits.OnesCount64(v); ones >= 10 && ones <= 54 {
 				targetDHash = v
 				hasTargetDHash = true
 			}
@@ -5110,11 +5171,15 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 	}
 
 	flippedTarget := flipDHashHorizontal(targetDHash)
+	flipMaxHamming := maxHamming
+	if flipMaxHamming > 3 {
+		flipMaxHamming = 3
+	}
 	var best *CachedPhoto
 	bestDist := maxHamming + 1
 	for _, e := range entries {
 		dist := bits.OnesCount64(targetDHash ^ e.dhash)
-		if fDist := bits.OnesCount64(flippedTarget ^ e.dhash); fDist < dist {
+		if fDist := bits.OnesCount64(flippedTarget ^ e.dhash); fDist <= flipMaxHamming && fDist < dist {
 			dist = fDist
 		}
 		if dist <= maxHamming && dist < bestDist {

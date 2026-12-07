@@ -57,19 +57,27 @@ func (t *NewUserSpamBioTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, e
 		return &TriggerResult{Triggered: false}, nil
 	}
 
-	// Check user display name, bio, personal channel title/username, and business intro
+	// Check each profile field independently so adjacent fields never glue across boundaries.
 	profileTexts := ctx.ProfileTexts(true, true)
-
 	var matched []string
-	if len(profileTexts) > 0 {
-		combinedProfileText := strings.Join(profileTexts, " | ")
-		_, matchedKws := db.MatchSpamBioAll(combinedProfileText, t.customKeywords...)
-		matched = append(matched, matchedKws...)
+	seenMatched := make(map[string]bool)
+	hasKeywordMatch := false
+	for _, pt := range profileTexts {
+		_, matchedKws := db.MatchSpamBioAll(pt, t.customKeywords...)
+		for _, kw := range matchedKws {
+			hasKeywordMatch = true
+			if !seenMatched[kw] {
+				seenMatched[kw] = true
+				matched = append(matched, kw)
+			}
+		}
 	}
 
+	hasChannelMatch := false
 	if ctx.PersonalChatUsername != "" && db.IsSpammyUsername(ctx.PersonalChatUsername) {
 		cleanHandle := strings.TrimPrefix(strings.TrimSpace(ctx.PersonalChatUsername), "@")
 		matched = append(matched, fmt.Sprintf("spammy_channel_username:@%s", cleanHandle))
+		hasChannelMatch = true
 	}
 
 	for _, handle := range extractBioMentions(ctx.UserBio + " " + ctx.BusinessIntro) {
@@ -92,6 +100,19 @@ func (t *NewUserSpamBioTrigger) Evaluate(ctx *TriggerContext) (*TriggerResult, e
 		matchedStr = "spam keyword match"
 	}
 	reason := fmt.Sprintf("Detection trigger (new_user_spam_bio): New user profile signals matched spam keywords [%s]", matchedStr)
+
+	// Err on the side of 0 false-positive bans: if only a <letters><digits> bio @handle matched
+	// without an explicit spam keyword or linked spammy channel, flag for review rather than auto-banning.
+	if !hasKeywordMatch && !hasChannelMatch {
+		return &TriggerResult{
+			Triggered: true,
+			TriggerID: t.ID(),
+			Reason:    reason,
+			Actions: []Action{
+				{Type: ActionFlagMessage, Reason: reason},
+			},
+		}, nil
+	}
 
 	actions := []Action{
 		{

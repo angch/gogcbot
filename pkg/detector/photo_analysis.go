@@ -47,7 +47,8 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 	res := &PhotoAnalysis{
 		ByteSize: len(data),
 	}
-	if len(data) == 0 {
+	const maxPhotoBytes = 5 * 1024 * 1024
+	if len(data) == 0 || len(data) > maxPhotoBytes {
 		return res
 	}
 
@@ -55,7 +56,7 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 		return res
 	}
-	const maxImagePixels = 16_000_000
+	const maxImagePixels = 4_000_000
 	if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
 		return res
 	}

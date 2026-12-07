@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -166,9 +167,12 @@ func readDotEnvMap(path string) map[string]string {
 			continue
 		}
 		k = strings.TrimSpace(k)
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		val := strings.TrimSpace(v)
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		}
 		if k != "" {
-			res[k] = v
+			res[k] = val
 		}
 	}
 	return res
@@ -184,8 +188,13 @@ func loadDotEnv(path string) {
 	}
 }
 
-// upsertEnvFile updates existing keys in place (or appends missing ones) and writes with mode 0600.
+// upsertEnvFile updates existing keys in place (or appends missing ones) atomically with mode 0600.
 func upsertEnvFile(path string, updates map[string]string) error {
+	for k, v := range updates {
+		if strings.ContainsAny(k, "\r\n\x00=") || strings.ContainsAny(v, "\r\n\x00") {
+			return fmt.Errorf("invalid control character in env key %q", k)
+		}
+	}
 	var lines []string
 	if data, err := os.ReadFile(path); err == nil {
 		content := strings.TrimRight(string(data), "\n")
@@ -232,8 +241,31 @@ func upsertEnvFile(path string, updates map[string]string) error {
 	}
 
 	out := strings.Join(lines, "\n") + "\n"
-	if err := os.WriteFile(path, []byte(out), 0o600); err != nil {
-		return fmt.Errorf("failed writing %s: %w", path, err)
+	dir := filepath.Dir(path)
+	if dir == "" {
+		dir = "."
+	}
+	tmp, err := os.CreateTemp(dir, ".env.*.tmp")
+	if err != nil {
+		return fmt.Errorf("failed creating temp file for %s: %w", path, err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.WriteString(out); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("failed writing temp file for %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("failed closing temp file for %s: %w", path, err)
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("failed setting permissions on %s: %w", path, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("failed renaming temp file to %s: %w", path, err)
 	}
 	return nil
 }

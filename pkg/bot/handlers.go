@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -104,7 +105,10 @@ func (b *Bot) handleChatJoinRequest(cjr *tgbotapi.ChatJoinRequest) {
 		})
 		return
 	}
-	profile, _ := b.FetchUserProfile(user.UserID)
+	profile, pErr := b.FetchUserProfile(user.UserID)
+	if pErr != nil || profile == nil || profile.NotFound {
+		return
+	}
 	results, err := b.EvaluateUserContext(user, profile, cjr.Chat.ID, cjr.Chat.Title, true, 0)
 	if err != nil {
 		return
@@ -178,9 +182,11 @@ func (b *Bot) handleChatMemberUpdate(cmu *tgbotapi.ChatMemberUpdated) {
 		return
 	}
 
-	// Check if username or user ID is in ban list, or invited by a banned user
-	if b.checkAndEnforceBanList(chatID, cmu.NewChatMember.User, nil, nil, "", false) {
-		return
+	// Check if username or user ID is in ban list, unless user is a group admin/creator/protected
+	if cmu.NewChatMember.Status != "administrator" && cmu.NewChatMember.Status != "creator" && !b.isProtectedUser(userID) {
+		if b.checkAndEnforceBanList(chatID, cmu.NewChatMember.User, nil, nil, "", false) {
+			return
+		}
 	}
 
 	// Detect if user joined the group / channel (exclude restricted->member unmute transitions)
@@ -300,11 +306,11 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 			log.Printf("[Banned User Message] User %d is marked banned. Deleting message %d and purging recent posts in chat %d", user.UserID, msg.MessageID, chat.ID)
 			_ = b.DeleteGroupMessage(chat.ID, msg.MessageID)
 			if msg.ForwardFromMessageID > 0 {
-				targetChat := chat.ID
-				if msg.ForwardFromChat != nil && msg.ForwardFromChat.ID != 0 {
-					targetChat = msg.ForwardFromChat.ID
+				var fwdChatID int64
+				if msg.ForwardFromChat != nil {
+					fwdChatID = msg.ForwardFromChat.ID
 				}
-				_ = b.DeleteGroupMessage(targetChat, msg.ForwardFromMessageID)
+				b.deleteForwardedOriginalIfOwned(chat.ID, fwdChatID, msg.ForwardFromMessageID, user.UserID)
 			}
 			b.DeleteShieldyMessagesForUser(chat.ID, user.UserID, user.Username)
 			b.DeleteRecentMessagesForUser(user.UserID, chat.ID)
@@ -905,6 +911,13 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 	if len(inviterUserID) > 0 {
 		inviterID = inviterUserID[0]
 	}
+	// Whitelist: users with reputation >= 100, SuperAdmin, or BotAdmin are exempt
+	if user.Reputation >= 100 || (b.superAdminID() != 0 && user.UserID == b.superAdminID()) || user.IsAdmin {
+		log.Printf("[User Joined] User %d (@%s) is exempt/whitelisted (reputation: %d, admin: %v). Skipping join triggers.",
+			user.UserID, user.Username, user.Reputation, user.IsAdmin)
+		return
+	}
+
 	if inviterID != 0 {
 		inviter, err := b.db.GetUserByID(inviterID)
 		if err == nil && inviter != nil && inviter.IsBanned {
@@ -936,13 +949,6 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 	if tgUser.LanguageCode != "" {
 		_ = b.db.UpdateUserMetadata(user.UserID, tgUser.LanguageCode, false)
 		user.LanguageCode = tgUser.LanguageCode
-	}
-
-	// Whitelist: users with reputation >= 100 or SuperAdmin are exempt
-	if user.Reputation >= 100 || (b.cfg.SuperAdminID != 0 && user.UserID == b.cfg.SuperAdminID) || user.IsAdmin {
-		log.Printf("[User Joined] User %d (@%s) is exempt/whitelisted (reputation: %d, admin: %v). Skipping join triggers.",
-			user.UserID, user.Username, user.Reputation, user.IsAdmin)
-		return
 	}
 
 	// If user is already marked banned in DB, enforce ban in this chat
@@ -1165,9 +1171,32 @@ func (b *Bot) ExtractMentionedEntities(msg *tgbotapi.Message, text string, chatI
 	}
 
 	const maxResolvedMentions = 15
+	// Build a deterministic slice prioritizing IsBot / text_mention entities so
+	// dummy mentions cannot probabilistically push bot targets past the cap.
+	ordered := make([]detector.MentionedEntity, 0, len(candidates))
+	for _, ent := range candidates {
+		if ent.IsBot || ent.UserID != 0 {
+			ordered = append(ordered, ent)
+		}
+	}
+	for _, ent := range candidates {
+		if !ent.IsBot && ent.UserID == 0 {
+			ordered = append(ordered, ent)
+		}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].IsBot != ordered[j].IsBot {
+			return ordered[i].IsBot
+		}
+		if (ordered[i].UserID != 0) != (ordered[j].UserID != 0) {
+			return ordered[i].UserID != 0
+		}
+		return ordered[i].Username < ordered[j].Username
+	})
+
 	var results []detector.MentionedEntity
 	seenUIDs := make(map[int64]bool)
-	for _, ent := range candidates {
+	for _, ent := range ordered {
 		if len(results) >= maxResolvedMentions {
 			break
 		}
@@ -1233,31 +1262,33 @@ func (b *Bot) handleSenderChatMessage(msg *tgbotapi.Message) {
 	if msg == nil || msg.Chat == nil || msg.SenderChat == nil {
 		return
 	}
-	// Ignore posts sent by the group/channel itself.
-	if msg.SenderChat.ID == msg.Chat.ID {
+	// Ignore posts sent by the group/channel itself or automatic linked-channel forwards.
+	if msg.SenderChat.ID == msg.Chat.ID || msg.IsAutomaticForward {
 		return
 	}
 	if modID := b.moderationGroupID(); modID != 0 && msg.Chat.ID == modID {
 		return
 	}
 	text := extractMessageText(msg)
-	if strings.TrimSpace(text) == "" {
+	hasLink := b.cfg.AutoFlag.Enabled && b.cfg.AutoFlag.FlagOnLinks && b.cfg.AutoFlag.DeleteOnLinks && containsLinks(msg)
+	if strings.TrimSpace(text) == "" && !hasLink {
 		return
 	}
 	hasBlockedKW := false
-	if len(b.cfg.AutoFlag.BlockedKeywords) > 0 {
-		if matched, _ := db.MatchSpamBio(text, b.cfg.AutoFlag.BlockedKeywords...); matched {
-			hasBlockedKW = true
-		}
-	}
-	if !hasBlockedKW && b.db != nil {
-		if dbSnippets, err := b.db.GetSpamSnippetStrings(); err == nil && len(dbSnippets) > 0 {
-			if matched, _ := db.MatchSpamBio(text, dbSnippets...); matched {
+	if strings.TrimSpace(text) != "" {
+		if len(b.cfg.AutoFlag.BlockedKeywords) > 0 {
+			if matched, _ := db.MatchSpamBio(text, b.cfg.AutoFlag.BlockedKeywords...); matched {
 				hasBlockedKW = true
 			}
 		}
+		if !hasBlockedKW && b.db != nil {
+			if dbSnippets, err := b.db.GetSpamSnippetStrings(); err == nil && len(dbSnippets) > 0 {
+				if matched, _ := db.MatchSpamBio(text, dbSnippets...); matched {
+					hasBlockedKW = true
+				}
+			}
+		}
 	}
-	hasLink := containsLinks(msg) && b.cfg.AutoFlag.DeleteOnLinks
 	if hasBlockedKW || hasLink {
 		log.Printf("[Bot SenderChat] Deleting/banning sender chat %d (@%s) in chat %d (blockedKW=%v link=%v)",
 			msg.SenderChat.ID, msg.SenderChat.UserName, msg.Chat.ID, hasBlockedKW, hasLink)
@@ -1270,7 +1301,7 @@ func (b *Bot) handleSenderChatMessage(msg *tgbotapi.Message) {
 }
 
 func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser *db.User, msg *tgbotapi.Message, text string, sendAlert bool) bool {
-	if tgUser == nil {
+	if tgUser == nil || b.isProtectedUser(tgUser.ID) {
 		return false
 	}
 	start := time.Now()
@@ -1333,11 +1364,11 @@ func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser
 	if msg != nil {
 		_ = b.DeleteGroupMessage(chatID, msg.MessageID)
 		if msg.ForwardFromMessageID > 0 {
-			targetChat := chatID
-			if msg.ForwardFromChat != nil && msg.ForwardFromChat.ID != 0 {
-				targetChat = msg.ForwardFromChat.ID
+			var fwdChatID int64
+			if msg.ForwardFromChat != nil {
+				fwdChatID = msg.ForwardFromChat.ID
 			}
-			_ = b.DeleteGroupMessage(targetChat, msg.ForwardFromMessageID)
+			b.deleteForwardedOriginalIfOwned(chatID, fwdChatID, msg.ForwardFromMessageID, tgUser.ID)
 		}
 	}
 	b.DeleteShieldyMessagesForUser(chatID, tgUser.ID, tgUser.UserName)
@@ -1426,23 +1457,22 @@ func (b *Bot) banMentionedBot(chatID int64, sender *db.User, botName string, bot
 	if b.botUser.UserName != "" && strings.EqualFold(key, b.botUser.UserName) {
 		return
 	}
+	isVerifiedBot := false
 	if botUID == 0 {
 		if u, err := b.db.GetUserByUsername(botName); err == nil && u != nil && u.UserID != sender.UserID {
 			botUID = u.UserID
+			isVerifiedBot = u.IsBot
 		}
+	} else if u, err := b.db.GetUserByID(botUID); err == nil && u != nil {
+		isVerifiedBot = u.IsBot
 	}
-	if botUID != 0 && ((b.botUser.ID != 0 && botUID == b.botUser.ID) || b.isProtectedUser(botUID)) {
+	// If resolved to an existing DB account, never ban unless it is a verified non-admin bot.
+	if botUID != 0 && (!isVerifiedBot || (b.botUser.ID != 0 && botUID == b.botUser.ID) || b.isProtectedUser(botUID) || (chatID < 0 && b.IsUserAdminInChat(chatID, botUID))) {
 		return
 	}
 	reason := fmt.Sprintf("Mentioned by banned user %d (@%s)", sender.UserID, sender.Username)
 	_ = b.db.AddBannedUsername(botName, botUID, sender.UserID, chatID, reason, true)
 	log.Printf("[Bot BanList] Listed mentioned bot @%s in ban list (invited by user %d in chat %d)", botName, sender.UserID, chatID)
-	_ = b.db.AddKnownBadUser(&db.KnownBadUser{
-		Username:  botName,
-		Pattern:   "@" + botName,
-		BanReason: reason,
-		Source:    "mentioned_bot",
-	})
 	if botUID != 0 {
 		_ = b.db.SetUserBanned(botUID, true)
 		_ = b.BanUserAcrossAllGroups(botUID, chatID)
