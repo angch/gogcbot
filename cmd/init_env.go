@@ -43,22 +43,9 @@ func runInitEnv(in io.Reader, out io.Writer, envPath string, apiID int, apiHash,
 
 	// Resolve TG_API_ID
 	if apiID <= 0 {
-		curID := existing["TG_API_ID"]
-		if curID == "" {
-			curID = os.Getenv("TG_API_ID")
-		}
-		prompt := "Enter Telegram TG_API_ID (from https://my.telegram.org)"
-		if curID != "" {
-			prompt = fmt.Sprintf("%s [current: %s, Enter to keep]", prompt, curID)
-		}
-		fmt.Fprintf(out, "%s: ", prompt)
-		line, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("failed reading TG_API_ID: %w", err)
-		}
-		val := strings.TrimSpace(line)
-		if val == "" {
-			val = curID
+		val, err := promptEnvValue(out, reader, "TG_API_ID", "Enter Telegram TG_API_ID (from https://my.telegram.org)", existing, false)
+		if err != nil {
+			return err
 		}
 		parsed, pErr := strconv.Atoi(val)
 		if pErr != nil || parsed <= 0 {
@@ -70,22 +57,9 @@ func runInitEnv(in io.Reader, out io.Writer, envPath string, apiID int, apiHash,
 	// Resolve TG_API_HASH
 	apiHash = strings.TrimSpace(apiHash)
 	if apiHash == "" {
-		curHash := existing["TG_API_HASH"]
-		if curHash == "" {
-			curHash = os.Getenv("TG_API_HASH")
-		}
-		prompt := "Enter Telegram TG_API_HASH"
-		if curHash != "" {
-			prompt = fmt.Sprintf("%s [current: %s, Enter to keep]", prompt, maskSecret(curHash))
-		}
-		fmt.Fprintf(out, "%s: ", prompt)
-		line, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("failed reading TG_API_HASH: %w", err)
-		}
-		val := strings.TrimSpace(line)
-		if val == "" {
-			val = curHash
+		val, err := promptEnvValue(out, reader, "TG_API_HASH", "Enter Telegram TG_API_HASH", existing, true)
+		if err != nil {
+			return err
 		}
 		if val == "" {
 			return fmt.Errorf("TG_API_HASH cannot be empty")
@@ -96,22 +70,9 @@ func runInitEnv(in io.Reader, out io.Writer, envPath string, apiID int, apiHash,
 	// Resolve optional TG_PHONE
 	phone = strings.TrimSpace(phone)
 	if phone == "" {
-		curPhone := existing["TG_PHONE"]
-		if curPhone == "" {
-			curPhone = os.Getenv("TG_PHONE")
-		}
-		prompt := "Enter TG_PHONE (optional, e.g. +60123456789)"
-		if curPhone != "" {
-			prompt = fmt.Sprintf("%s [current: %s, Enter to keep]", prompt, curPhone)
-		}
-		fmt.Fprintf(out, "%s: ", prompt)
-		line, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("failed reading TG_PHONE: %w", err)
-		}
-		val := strings.TrimSpace(line)
-		if val == "" {
-			val = curPhone
+		val, err := promptEnvValue(out, reader, "TG_PHONE", "Enter TG_PHONE (optional, e.g. +60123456789)", existing, false)
+		if err != nil {
+			return err
 		}
 		phone = val
 	}
@@ -139,8 +100,33 @@ func runInitEnv(in io.Reader, out io.Writer, envPath string, apiID int, apiHash,
 		return err
 	}
 
-	fmt.Fprintf(out, "✅ Saved MTProto credentials to %s (mode 0600)\n", envPath)
+	_, _ = fmt.Fprintf(out, "✅ Saved MTProto credentials to %s (mode 0600)\n", envPath)
 	return nil
+}
+
+func promptEnvValue(out io.Writer, reader *bufio.Reader, envKey, label string, existing map[string]string, secret bool) (string, error) {
+	cur := existing[envKey]
+	if cur == "" {
+		cur = os.Getenv(envKey)
+	}
+	prompt := label
+	if cur != "" {
+		displayCur := cur
+		if secret {
+			displayCur = maskSecret(cur)
+		}
+		prompt = fmt.Sprintf("%s [current: %s, Enter to keep]", prompt, displayCur)
+	}
+	_, _ = fmt.Fprintf(out, "%s: ", prompt)
+	line, err := reader.ReadString('\n')
+	if err != nil && err != io.EOF {
+		return "", fmt.Errorf("failed reading %s: %w", envKey, err)
+	}
+	val := strings.TrimSpace(line)
+	if val == "" {
+		val = cur
+	}
+	return val, nil
 }
 
 func maskSecret(s string) string {
@@ -250,23 +236,26 @@ func upsertEnvFile(path string, updates map[string]string) error {
 		return fmt.Errorf("failed creating temp file for %s: %w", path, err)
 	}
 	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	if _, err := tmp.WriteString(out); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpName)
+		_ = tmp.Close()
 		return fmt.Errorf("failed writing temp file for %s: %w", path, err)
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
 		return fmt.Errorf("failed closing temp file for %s: %w", path, err)
 	}
 	if err := os.Chmod(tmpName, 0o600); err != nil {
-		_ = os.Remove(tmpName)
 		return fmt.Errorf("failed setting permissions on %s: %w", path, err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
 		return fmt.Errorf("failed renaming temp file to %s: %w", path, err)
 	}
+	committed = true
 	return nil
 }
 

@@ -18,13 +18,13 @@ func setupTestDB(t *testing.T) (*db.DB, func()) {
 
 	database, err := db.OpenDB(dbPath)
 	if err != nil {
-		os.RemoveAll(tmpDir)
+		_ = os.RemoveAll(tmpDir)
 		t.Fatalf("failed to open test db: %v", err)
 	}
 
 	cleanup := func() {
-		database.Close()
-		os.RemoveAll(tmpDir)
+		_ = database.Close()
+		_ = os.RemoveAll(tmpDir)
 	}
 
 	return database, cleanup

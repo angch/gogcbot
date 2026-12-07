@@ -58,7 +58,7 @@ func writeReportOutput(out io.Writer, outputPath, content, savedLabel string) er
 		fmt.Fprintf(out, "✅ %s: %s\n", savedLabel, outputPath)
 		return nil
 	}
-	fmt.Fprint(out, content)
+	_, _ = fmt.Fprint(out, content)
 	return nil
 }
 

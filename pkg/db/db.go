@@ -278,7 +278,7 @@ func OpenDB(dbPath string) (*DB, error) {
 	dir := filepath.Dir(dbPath)
 	if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0755); err != nil {
-			return nil, fmt.Errorf("failed to create database directory '%s': %w\n-> Action: Ensure parent directory '%s' is writable.", dir, err, dir)
+			return nil, fmt.Errorf("failed to create database directory '%s': %w\n-> Action: Ensure parent directory '%s' is writable", dir, err, dir)
 		}
 	}
 
@@ -286,19 +286,19 @@ func OpenDB(dbPath string) (*DB, error) {
 	dsn := fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", dbPath)
 	sqliteDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open SQLite database at '%s': %w\n-> Action: Check file access permissions for '%s'.", dbPath, err, dbPath)
+		return nil, fmt.Errorf("failed to open SQLite database at '%s': %w\n-> Action: Check file access permissions for '%s'", dbPath, err, dbPath)
 	}
 	sqliteDB.SetMaxOpenConns(1)
 
 	if err := sqliteDB.Ping(); err != nil {
 		_ = sqliteDB.Close()
-		return nil, fmt.Errorf("failed to connect to SQLite database at '%s': %w\n-> Action: Verify SQLite file is not corrupted or locked by another process.", dbPath, err)
+		return nil, fmt.Errorf("failed to connect to SQLite database at '%s': %w\n-> Action: Verify SQLite file is not corrupted or locked by another process", dbPath, err)
 	}
 
 	database := &DB{DB: sqliteDB, path: dbPath}
 	if err := database.AutoMigrate(); err != nil {
 		_ = sqliteDB.Close()
-		return nil, fmt.Errorf("failed to initialize SQLite database schema: %w\n-> Action: Ensure database path '%s' is writable.", err, dbPath)
+		return nil, fmt.Errorf("failed to initialize SQLite database schema: %w\n-> Action: Ensure database path '%s' is writable", err, dbPath)
 	}
 
 	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file::memory:") {
@@ -363,10 +363,10 @@ func (d *DB) BackupTo(destPath string) error {
 	if d.path != "" {
 		srcFile, errSrc := os.Open(d.path)
 		if errSrc == nil {
-			defer srcFile.Close()
+			defer func() { _ = srcFile.Close() }()
 			dstFile, errDst := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 			if errDst == nil {
-				defer dstFile.Close()
+				defer func() { _ = dstFile.Close() }()
 				if _, errCopy := io.Copy(dstFile, srcFile); errCopy == nil {
 					return nil
 				}
@@ -1312,7 +1312,7 @@ func (d *DB) GetBannedUsernames() ([]*BannedUsernameRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var records []*BannedUsernameRecord
 	for rows.Next() {
@@ -1383,7 +1383,7 @@ func (d *DB) backfillBannedBotMentions() error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type mentionItem struct {
 		userID   int64
@@ -1553,7 +1553,7 @@ func (d *DB) getUserMessages(userID int64, limit int) ([]Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var msgs []Message
 	for rows.Next() {
@@ -1819,7 +1819,7 @@ func (d *DB) GetInvitedUserIDs(inviterUserID int64) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var ids []int64
 	for rows.Next() {
@@ -1836,7 +1836,7 @@ func (d *DB) GetInviterUserIDs(invitedUserID int64) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var ids []int64
 	for rows.Next() {
@@ -1871,7 +1871,7 @@ func (d *DB) GetRecursiveAssociatedUserIDs(rootUserID int64) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var result []int64
 	for rows.Next() {
@@ -2745,11 +2745,12 @@ func FormatUserDump(dump *UserFullDump) string {
 		for i, fp := range dump.FlaggedPosts {
 			reasonStr := escapeMarkdownCell(fp.Reason)
 			statusStr := fp.Status
-			if statusStr == "banned" {
+			switch statusStr {
+			case "banned":
 				statusStr = "🚫 banned"
-			} else if statusStr == "approved" {
+			case "approved":
 				statusStr = "✅ approved"
-			} else if statusStr == "deleted" {
+			case "deleted":
 				statusStr = "🗑️ deleted"
 			}
 			resolvedByStr := fmt.Sprintf("`%d`", fp.ResolvedBy)
@@ -3049,16 +3050,16 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		var uid int64
 		var cnt int
 		if err := msgRows.Scan(&uid, &cnt); err != nil {
-			msgRows.Close()
+			_ = msgRows.Close()
 			return nil, nil, fmt.Errorf("scan message count: %w", err)
 		}
 		msgCounts[uid] = cnt
 	}
 	if err := msgRows.Err(); err != nil {
-		msgRows.Close()
+		_ = msgRows.Close()
 		return nil, nil, fmt.Errorf("iterate message counts: %w", err)
 	}
-	msgRows.Close()
+	_ = msgRows.Close()
 
 	// 3. Fetch flagged posts for ban resolutions
 	type flagBanInfo struct {
@@ -3081,7 +3082,7 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		var resolvedBy int64
 		var rawResolvedAt any
 		if err := fpRows.Scan(&uid, &reason, &status, &resolvedBy, &rawResolvedAt); err != nil {
-			fpRows.Close()
+			_ = fpRows.Close()
 			return nil, nil, fmt.Errorf("scan flagged post: %w", err)
 		}
 		if status == "banned" {
@@ -3097,10 +3098,10 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		}
 	}
 	if err := fpRows.Err(); err != nil {
-		fpRows.Close()
+		_ = fpRows.Close()
 		return nil, nil, fmt.Errorf("iterate flagged posts: %w", err)
 	}
-	fpRows.Close()
+	_ = fpRows.Close()
 
 	// 4. Fetch reputation logs for approvals, shieldy verification, and ban logs
 	approvalCounts := make(map[int64]int)
@@ -3119,7 +3120,7 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		var rl RepLog
 		var rawCreatedAt any
 		if err := rlRows.Scan(&rl.ID, &rl.UserID, &rl.ChangeAmount, &rl.Reason, &rl.ByUserID, &rawCreatedAt); err != nil {
-			rlRows.Close()
+			_ = rlRows.Close()
 			return nil, nil, fmt.Errorf("scan reputation log: %w", err)
 		}
 		rl.CreatedAt = parseTime(rawCreatedAt)
@@ -3138,10 +3139,10 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		}
 	}
 	if err := rlRows.Err(); err != nil {
-		rlRows.Close()
+		_ = rlRows.Close()
 		return nil, nil, fmt.Errorf("iterate reputation logs: %w", err)
 	}
-	rlRows.Close()
+	_ = rlRows.Close()
 
 	// 5. Categorize each user into Good or Bad user
 	for _, u := range allUsers {
@@ -4215,7 +4216,7 @@ func (d *DB) SyncSpamSnippets(snippets []string) error {
 	if err != nil {
 		return err
 	}
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 
 	now := time.Now()
 	for _, snip := range snippets {

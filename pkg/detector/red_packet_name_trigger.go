@@ -225,7 +225,7 @@ func IsMixedCapsUsername(username string, minLen int) bool {
 
 	// Mixed caps condition: require high transition density (>= 4, or >= 3 when not
 	// simple 2-word PascalCase like LiWei/JohnDoe), or balanced upper/lower with >= 3 of each.
-	if transitions >= 4 || (transitions >= 3 && !(clean[0] >= 'A' && clean[0] <= 'Z' && upperCount == 2)) ||
+	if transitions >= 4 || (transitions >= 3 && (clean[0] < 'A' || clean[0] > 'Z' || upperCount != 2)) ||
 		(upperCount >= 3 && lowerCount >= 3) ||
 		(float64(upperCount)/float64(totalLetters) >= 0.25 && float64(lowerCount)/float64(totalLetters) >= 0.25) {
 		return true

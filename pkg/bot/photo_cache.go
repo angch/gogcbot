@@ -363,7 +363,7 @@ func processAndSavePhotoBytesWithHash(dir, key string, userID int64, fileID stri
 		}
 		tmpName := tmpFile.Name()
 		if _, err := tmpFile.Write(data); err != nil {
-			tmpFile.Close()
+			_ = tmpFile.Close()
 			_ = os.Remove(tmpName)
 			return nil, err
 		}

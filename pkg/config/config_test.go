@@ -8,8 +8,7 @@ import (
 
 func TestLoadConfig_EnvVar(t *testing.T) {
 	testToken := "123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
-	os.Setenv("GOGCBOT_TELEGRAM_TOKEN", testToken)
-	defer os.Unsetenv("GOGCBOT_TELEGRAM_TOKEN")
+	t.Setenv("GOGCBOT_TELEGRAM_TOKEN", testToken)
 
 	// Test when config file does not exist
 	cfg, err := LoadConfig("non_existent_config.yaml")
@@ -32,8 +31,7 @@ func TestLoadConfig_EnvVarOverridesConfigFile(t *testing.T) {
 	}
 
 	testToken := "123456789:env_token"
-	os.Setenv("GOGCBOT_TELEGRAM_TOKEN", testToken)
-	defer os.Unsetenv("GOGCBOT_TELEGRAM_TOKEN")
+	t.Setenv("GOGCBOT_TELEGRAM_TOKEN", testToken)
 
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
@@ -55,8 +53,7 @@ func TestLoadConfig_EnvVarKeyMissingFromConfigFile(t *testing.T) {
 	}
 
 	testToken := "123456789:env_token_missing_in_file"
-	os.Setenv("GOGCBOT_TELEGRAM_TOKEN", testToken)
-	defer os.Unsetenv("GOGCBOT_TELEGRAM_TOKEN")
+	t.Setenv("GOGCBOT_TELEGRAM_TOKEN", testToken)
 
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
@@ -81,8 +78,7 @@ func TestLoadConfig_AllEnvVars(t *testing.T) {
 	}
 
 	for k, v := range envs {
-		os.Setenv(k, v)
-		defer os.Unsetenv(k)
+		t.Setenv(k, v)
 	}
 
 	cfg, err := LoadConfig("non_existent_config.yaml")

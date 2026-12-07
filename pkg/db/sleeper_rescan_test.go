@@ -12,13 +12,13 @@ func TestGetSleeperRescanCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	database, err := OpenDB(filepath.Join(tmpDir, "test.db"))
 	if err != nil {
 		t.Fatalf("failed to open db: %v", err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 
 	now := time.Now()
 	fastInterval := 5 * time.Minute

@@ -11,7 +11,7 @@ func TestLatencyEvents_RecordSummaryAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenDB: %v", err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	if err := database.AutoMigrate(); err != nil {
 		t.Fatalf("AutoMigrate: %v", err)
 	}

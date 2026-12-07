@@ -47,35 +47,35 @@ datasets stored in SQLite for rule validation and regression testing.`,
 			return fmt.Errorf("failed to query known bad users: %w", err)
 		}
 
-		fmt.Fprintln(out, "📊 === Known Datasets Summary ===")
-		fmt.Fprintf(out, "Known Good Users (rep >= 50) : %d\n", len(goodUsers))
-		fmt.Fprintf(out, "Known Bad Users (banned)     : %d\n\n", len(badUsers))
+		_, _ = fmt.Fprintln(out, "📊 === Known Datasets Summary ===")
+		_, _ = fmt.Fprintf(out, "Known Good Users (rep >= 50) : %d\n", len(goodUsers))
+		_, _ = fmt.Fprintf(out, "Known Bad Users (banned)     : %d\n\n", len(badUsers))
 
 		if knownDataList {
-			fmt.Fprintln(out, "🟢 Known Good Profiles:")
+			_, _ = fmt.Fprintln(out, "🟢 Known Good Profiles:")
 			for i, u := range goodUsers {
 				username := "@" + u.Username
 				if u.Username == "" {
 					username = "(no handle)"
 				}
-				fmt.Fprintf(out, "  %d. %d | %s | %s | Rep: %d\n", i+1, u.UserID, username, u.DisplayName(), u.Reputation)
+				_, _ = fmt.Fprintf(out, "  %d. %d | %s | %s | Rep: %d\n", i+1, u.UserID, username, u.DisplayName(), u.Reputation)
 			}
 
-			fmt.Fprintln(out, "\n🔴 Known Bad Profiles (Sample):")
+			_, _ = fmt.Fprintln(out, "\n🔴 Known Bad Profiles (Sample):")
 			maxBad := 20
 			for i, u := range badUsers {
 				if i >= maxBad {
-					fmt.Fprintf(out, "  ... and %d more known bad entries\n", len(badUsers)-maxBad)
+					_, _ = fmt.Fprintf(out, "  ... and %d more known bad entries\n", len(badUsers)-maxBad)
 					break
 				}
 				username := "@" + u.Username
 				if u.Username == "" {
 					username = "(no handle)"
 				}
-				fmt.Fprintf(out, "  %d. %d | %s | %s | Reason: %s\n", i+1, u.UserID, username, u.DisplayName(), u.BanReason)
+				_, _ = fmt.Fprintf(out, "  %d. %d | %s | %s | Reason: %s\n", i+1, u.UserID, username, u.DisplayName(), u.BanReason)
 			}
 		} else {
-			fmt.Fprintln(out, "💡 Use --list to inspect entries or --sync to update from users table.")
+			_, _ = fmt.Fprintln(out, "💡 Use --list to inspect entries or --sync to update from users table.")
 		}
 
 		return nil

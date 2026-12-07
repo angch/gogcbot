@@ -19,7 +19,7 @@ var statusCmd = &cobra.Command{
 
 		stats, err := database.GetStats()
 		if err != nil {
-			return fmt.Errorf("failed to query database stats: %w\n-> Action: Ensure the database schema is initialized by running 'gogcbot run'.", err)
+			return fmt.Errorf("failed to query database stats: %w\n-> Action: Ensure the database schema is initialized by running 'gogcbot run'", err)
 		}
 
 		fmt.Println("📊 === GoGCBot Status Summary ===")

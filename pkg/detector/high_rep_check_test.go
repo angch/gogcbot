@@ -125,7 +125,7 @@ func TestTriggers_NoMatchAgainstHighRepUsers_RealDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to open database at %s: %v", dbPath, err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 
 	users, err := database.GetUsersWithReputationAbove(40)
 	if err != nil {
@@ -154,14 +154,14 @@ func TestTriggers_NoMatchAgainstHighRepUsers_SyntheticDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	database, err := db.OpenDB(dbPath)
 	if err != nil {
 		t.Fatalf("failed to open test db: %v", err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 
 	// Insert various users with rep > 40 (some with patterns that would trigger if rep were low)
 	testUsers := []struct {
@@ -306,14 +306,14 @@ func TestTriggers_ViolationDetection_BuggyRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	database, err := db.OpenDB(dbPath)
 	if err != nil {
 		t.Fatalf("failed to open test db: %v", err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 
 	_, _, _ = database.GetOrCreateUser(10104269, "angch", "Ang", "ChinHan", 100)
 
@@ -386,14 +386,14 @@ func TestTriggers_ValidateAgainstKnownGoodAndBad_Synthetic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	database, err := db.OpenDB(dbPath)
 	if err != nil {
 		t.Fatalf("failed to open test db: %v", err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 
 	// 1. Add Known Good users (rep >= 50)
 	kg1 := &db.KnownGoodUser{
@@ -468,14 +468,14 @@ func TestTriggers_ValidateAgainstKnownGoodAndBad_RegressionDetection(t *testing.
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	database, err := db.OpenDB(dbPath)
 	if err != nil {
 		t.Fatalf("failed to open test db: %v", err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 
 	// Add known good user
 	kg := &db.KnownGoodUser{

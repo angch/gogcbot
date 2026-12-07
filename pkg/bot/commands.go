@@ -34,7 +34,7 @@ func (b *Bot) handleCommand(msg *tgbotapi.Message, user *db.User) bool {
 
 	// Ignore all commands from non-admin users (log silently and do not reply)
 	// Exception: /setsuperadmin can be executed by the first user if super_admin_id is not yet set (0)
-	if !isAuthorized && !(cmd == "setsuperadmin" && b.superAdminID() == 0) {
+	if !isAuthorized && (cmd != "setsuperadmin" || b.superAdminID() != 0) {
 		log.Printf("[Bot] Ignored command '/%s' from non-admin user %d (@%s) in chat %d (%s)", cmd, user.UserID, user.Username, msg.Chat.ID, msg.Chat.Title)
 		return false
 	}
@@ -360,7 +360,7 @@ func (b *Bot) cmdListGroups(msg *tgbotapi.Message, isAuthorized bool) {
 		if g.IsPrimary {
 			roleTag = "[⭐ Primary]"
 		}
-		sb.WriteString(fmt.Sprintf("%d. %s (`%d`) [%s] %s\n", i+1, g.Title, g.ChatID, g.Type, roleTag))
+		fmt.Fprintf(&sb, "%d. %s (`%d`) [%s] %s\n", i+1, g.Title, g.ChatID, g.Type, roleTag)
 	}
 	b.replyText(msg, sb.String())
 }
@@ -442,7 +442,7 @@ func (b *Bot) cmdUserInfo(msg *tgbotapi.Message, args string) {
 
 	var msgsSnippet strings.Builder
 	for _, rm := range recentMsgs {
-		msgsSnippet.WriteString(fmt.Sprintf("• [`%s`] %s\n", rm.CreatedAt.Format("01-02 15:04"), truncateText(rm.Text, 60)))
+		fmt.Fprintf(&msgsSnippet, "• [`%s`] %s\n", rm.CreatedAt.Format("01-02 15:04"), truncateText(rm.Text, 60))
 	}
 	if len(recentMsgs) == 0 {
 		msgsSnippet.WriteString("• No recent logged messages\n")
@@ -469,10 +469,10 @@ func (b *Bot) cmdUserInfo(msg *tgbotapi.Message, args string) {
 				if p.PersonalChatUsername != "" {
 					handle = fmt.Sprintf(" (@%s)", p.PersonalChatUsername)
 				}
-				extraLines.WriteString(fmt.Sprintf("\n• Channel: %s%s", escapeMarkdown(p.PersonalChatTitle), escapeMarkdown(handle)))
+				fmt.Fprintf(&extraLines, "\n• Channel: %s%s", escapeMarkdown(p.PersonalChatTitle), escapeMarkdown(handle))
 			}
 			if p.BusinessIntro != "" {
-				extraLines.WriteString(fmt.Sprintf("\n• Business: %s", escapeMarkdown(truncateText(p.BusinessIntro, 50))))
+				fmt.Fprintf(&extraLines, "\n• Business: %s", escapeMarkdown(truncateText(p.BusinessIntro, 50)))
 			}
 			profileSection = fmt.Sprintf("• Bio: %s\n• Profile Photo: %s%s\n• Profile Fetched: `%s`", bioSnippet, photoStr, extraLines.String(), p.FetchedAt.Format("01-02 15:04"))
 		}

@@ -128,8 +128,7 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 
 	switch action {
 	case "approve":
-		if err := b.db.ResolveFlaggedPost(flagID, "approved", modUser.ID); err != nil {
-			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
+		if !b.resolveFlagOrAnswer(cb.ID, flagID, "approved", modUser.ID) {
 			return
 		}
 		newRep, err := b.db.AdjustReputation(user.UserID, b.cfg.Reputation.ApproveBonus, "Approved by moderator", modUser.ID)
@@ -142,8 +141,7 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		b.updateModCardText(cb.Message, "✅ Approved", modIdentifier, fmt.Sprintf("Approved by %s. Bonus +%d Rep awarded (New Rep: %d).", modIdentifier, b.cfg.Reputation.ApproveBonus, newRep))
 
 	case "delete":
-		if err := b.db.ResolveFlaggedPost(flagID, "deleted", modUser.ID); err != nil {
-			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
+		if !b.resolveFlagOrAnswer(cb.ID, flagID, "deleted", modUser.ID) {
 			return
 		}
 		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
@@ -160,8 +158,7 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		b.updateModCardText(cb.Message, "🗑️ Deleted", modIdentifier, fmt.Sprintf("Post deleted by %s. Deducted -%d Rep (New Rep: %d).", modIdentifier, b.cfg.Reputation.DeletePenalty, newRep))
 
 	case "warn":
-		if err := b.db.ResolveFlaggedPost(flagID, "warned", modUser.ID); err != nil {
-			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
+		if !b.resolveFlagOrAnswer(cb.ID, flagID, "warned", modUser.ID) {
 			return
 		}
 		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
@@ -180,8 +177,7 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		b.updateModCardText(cb.Message, "⚠️ Warned", modIdentifier, fmt.Sprintf("Warned by %s. Total Warnings: %d. Deducted -%d Rep (New Rep: %d).", modIdentifier, warns, b.cfg.Reputation.WarnPenalty, newRep))
 
 	case "mute":
-		if err := b.db.ResolveFlaggedPost(flagID, "muted", modUser.ID); err != nil {
-			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
+		if !b.resolveFlagOrAnswer(cb.ID, flagID, "muted", modUser.ID) {
 			return
 		}
 		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
@@ -201,8 +197,7 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		b.updateModCardText(cb.Message, "🔇 Muted 24h", modIdentifier, fmt.Sprintf("Muted 24h by %s (%s). Deducted -%d Rep (New Rep: %d).", modIdentifier, muteResult, b.cfg.Reputation.MutePenalty, newRep))
 
 	case "ban":
-		if err := b.db.ResolveFlaggedPost(flagID, "banned", modUser.ID); err != nil {
-			b.answerCallback(cb.ID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
+		if !b.resolveFlagOrAnswer(cb.ID, flagID, "banned", modUser.ID) {
 			return
 		}
 		if err := b.DeleteGroupMessage(flag.GroupChatID, flag.GroupMessageID); err != nil {
@@ -248,12 +243,12 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 			return
 		}
 		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("📜 **Recent Posts for User %s (ID: %d)**:\n", user.FirstName, user.UserID))
+		fmt.Fprintf(&sb, "📜 **Recent Posts for User %s (ID: %d)**:\n", user.FirstName, user.UserID)
 		if len(msgs) == 0 {
 			sb.WriteString("No recorded messages in database.")
 		} else {
 			for i, m := range msgs {
-				sb.WriteString(fmt.Sprintf("%d. [`%s`] %s\n", i+1, m.CreatedAt.Format("01-02 15:04"), truncateText(m.Text, 80)))
+				fmt.Fprintf(&sb, "%d. [`%s`] %s\n", i+1, m.CreatedAt.Format("01-02 15:04"), truncateText(m.Text, 80))
 			}
 		}
 		b.answerCallback(cb.ID, "Showing history in mod group message...", false)
@@ -264,18 +259,20 @@ func (b *Bot) handleCallbackQuery(cb *tgbotapi.CallbackQuery) {
 		_, _ = b.Send(histMsg)
 
 	case "dismiss":
-		if flag.Status != "pending" {
-			b.answerCallback(cb.ID, fmt.Sprintf("Already resolved as: %s", flag.Status), true)
-			return
-		}
-		if err := b.db.ResolveFlaggedPost(flagID, "dismissed", modUser.ID); err != nil {
-			log.Printf("[Callback] Failed to dismiss flag %d: %v", flagID, err)
-			b.answerCallback(cb.ID, "❌ Failed to dismiss flag.", true)
+		if !b.resolveFlagOrAnswer(cb.ID, flagID, "dismissed", modUser.ID) {
 			return
 		}
 		b.answerCallback(cb.ID, "❌ Flag dismissed.", false)
 		b.updateModCardText(cb.Message, "❌ Dismissed", modIdentifier, fmt.Sprintf("Dismissed by %s without action.", modIdentifier))
 	}
+}
+
+func (b *Bot) resolveFlagOrAnswer(callbackID string, flagID int64, status string, modUserID int64) bool {
+	if err := b.db.ResolveFlaggedPost(flagID, status, modUserID); err != nil {
+		b.answerCallback(callbackID, fmt.Sprintf("Flag already resolved or unavailable: %v", err), true)
+		return false
+	}
+	return true
 }
 
 func (b *Bot) answerCallback(callbackID string, text string, showAlert bool) {

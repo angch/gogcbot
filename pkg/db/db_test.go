@@ -19,13 +19,13 @@ func setupTestDB(t *testing.T) (*DB, func()) {
 
 	database, err := OpenDB(dbPath)
 	if err != nil {
-		os.RemoveAll(tmpDir)
+		_ = os.RemoveAll(tmpDir)
 		t.Fatalf("failed to open test db: %v", err)
 	}
 
 	cleanup := func() {
-		database.Close()
-		os.RemoveAll(tmpDir)
+		_ = database.Close()
+		_ = os.RemoveAll(tmpDir)
 	}
 
 	return database, cleanup
@@ -256,7 +256,7 @@ func TestAutoMigration_IsAdminColumn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 	dbPath := filepath.Join(tmpDir, "legacy.db")
 
 	rawDB, err := OpenDB(dbPath)
@@ -276,13 +276,13 @@ func TestAutoMigration_IsAdminColumn(t *testing.T) {
 			updated_at DATETIME NOT NULL
 		);
 	`)
-	rawDB.Close()
+	_ = rawDB.Close()
 
 	migratedDB, err := OpenDB(dbPath)
 	if err != nil {
 		t.Fatalf("failed to open migrated DB: %v", err)
 	}
-	defer migratedDB.Close()
+	defer func() { _ = migratedDB.Close() }()
 
 	u, isNew, err := migratedDB.GetOrCreateUser(7001, "legacy_user", "Legacy", "User", 0)
 	if err != nil {
@@ -637,7 +637,7 @@ func TestDB_BackupTo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	backupPath := filepath.Join(tmpDir, "backup.db")
 
@@ -658,7 +658,7 @@ func TestDB_BackupTo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to open backup db: %v", err)
 	}
-	defer backupDB.Close()
+	defer func() { _ = backupDB.Close() }()
 
 	u, err := backupDB.GetUserByID(12345)
 	if err != nil {

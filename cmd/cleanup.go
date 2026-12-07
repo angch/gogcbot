@@ -20,7 +20,7 @@ var cleanupCmd = &cobra.Command{
 		rc := cleaner.NewRetentionCleaner(database, cfg.CleanupIntervalHr)
 		oldP, userP, err := rc.RunOnce()
 		if err != nil {
-			return fmt.Errorf("retention cleanup execution failed: %w\n-> Action: Check if database is locked or corrupted.", err)
+			return fmt.Errorf("retention cleanup execution failed: %w\n-> Action: Check if database is locked or corrupted", err)
 		}
 
 		fmt.Println("🧹 === Database Retention Cleanup Complete ===")

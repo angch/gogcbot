@@ -345,7 +345,7 @@ func (b *Bot) DownloadProfilePhoto(profile *db.UserProfile) ([]byte, error) {
 	if err != nil || resp == nil {
 		return nil, fmt.Errorf("failed to download profile photo: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected HTTP status downloading profile photo: %d", resp.StatusCode)
@@ -503,7 +503,8 @@ func (b *Bot) GetChat(config tgbotapi.ChatInfoConfig) (tgbotapi.Chat, error) {
 	log.Printf("[Telegram API Call] GetChat -> ChatID: %d", config.ChatID)
 	if b.api == nil {
 		if config.ChatID < 0 || config.ChatID == 404 || config.ChatID == 999999 {
-			return tgbotapi.Chat{}, fmt.Errorf("Bad Request: chat not found")
+			//lint:ignore ST1005 matches Telegram API error literal
+			return tgbotapi.Chat{}, fmt.Errorf("Bad Request: chat not found") //nolint:staticcheck // matches Telegram API error literal
 		}
 		mockBio := "Mock bio description"
 		mockUsername := "mockuser"
@@ -620,7 +621,8 @@ func (b *Bot) GetUserProfilePhotos(config tgbotapi.UserProfilePhotosConfig) (tgb
 	log.Printf("[Telegram API Call] GetUserProfilePhotos -> UserID: %d, Offset: %d, Limit: %d", config.UserID, config.Offset, config.Limit)
 	if b.api == nil {
 		if config.UserID < 0 || config.UserID == 404 || config.UserID == 999999 {
-			return tgbotapi.UserProfilePhotos{}, fmt.Errorf("Bad Request: user not found")
+			//lint:ignore ST1005 matches Telegram API error literal
+			return tgbotapi.UserProfilePhotos{}, fmt.Errorf("Bad Request: user not found") //nolint:staticcheck // matches Telegram API error literal
 		}
 		return tgbotapi.UserProfilePhotos{
 			TotalCount: 1,

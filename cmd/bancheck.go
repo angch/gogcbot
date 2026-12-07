@@ -47,36 +47,36 @@ a kick ban. Requests and kick bans are strictly throttled to at most 1 request p
 		}
 
 		out := cmd.OutOrStdout()
-		fmt.Fprintln(out, "🔍 Starting ban check audit across monitored channels & groups...")
-		fmt.Fprintf(out, "Database: %s | Delay: %v (rate <= 1 req/sec) | DryRun: %t\n\n",
+		_, _ = fmt.Fprintln(out, "🔍 Starting ban check audit across monitored channels & groups...")
+		_, _ = fmt.Fprintf(out, "Database: %s | Delay: %v (rate <= 1 req/sec) | DryRun: %t\n\n",
 			dbPath, opts.Delay, opts.DryRun)
 
 		res, err := b.CheckBannedUsersAcrossGroups(ctx, opts, func(currUser, totalUsers, currGroup, totalGroups int, u *db.User, g *db.Group, status string, rebanned bool, err error) {
 			if err != nil {
-				fmt.Fprintf(out, "[User %d/%d | Group %d/%d] ❌ User %d (@%s) in '%s' (%d): %v\n",
+				_, _ = fmt.Fprintf(out, "[User %d/%d | Group %d/%d] ❌ User %d (@%s) in '%s' (%d): %v\n",
 					currUser, totalUsers, currGroup, totalGroups, u.UserID, u.Username, g.Title, g.ChatID, err)
 			} else if rebanned {
-				fmt.Fprintf(out, "[User %d/%d | Group %d/%d] 🔨 ENFORCED BAN for user %d (@%s) in '%s' (%d) (was: %s)\n",
+				_, _ = fmt.Fprintf(out, "[User %d/%d | Group %d/%d] 🔨 ENFORCED BAN for user %d (@%s) in '%s' (%d) (was: %s)\n",
 					currUser, totalUsers, currGroup, totalGroups, u.UserID, u.Username, g.Title, g.ChatID, status)
 			} else if status != "kicked" && opts.DryRun {
-				fmt.Fprintf(out, "[User %d/%d | Group %d/%d] ⚠️ [DRY RUN] Missing ban for user %d (@%s) in '%s' (%d) (Status: %s)\n",
+				_, _ = fmt.Fprintf(out, "[User %d/%d | Group %d/%d] ⚠️ [DRY RUN] Missing ban for user %d (@%s) in '%s' (%d) (Status: %s)\n",
 					currUser, totalUsers, currGroup, totalGroups, u.UserID, u.Username, g.Title, g.ChatID, status)
 			} else {
-				fmt.Fprintf(out, "[User %d/%d | Group %d/%d] ✅ User %d (@%s) verified banned in '%s' (%d) (Status: %s)\n",
+				_, _ = fmt.Fprintf(out, "[User %d/%d | Group %d/%d] ✅ User %d (@%s) verified banned in '%s' (%d) (Status: %s)\n",
 					currUser, totalUsers, currGroup, totalGroups, u.UserID, u.Username, g.Title, g.ChatID, status)
 			}
 		})
 
-		fmt.Fprintln(out, "\n📊 === Ban Check Summary ===")
+		_, _ = fmt.Fprintln(out, "\n📊 === Ban Check Summary ===")
 		if res != nil {
-			fmt.Fprintf(out, "Total Banned Users in DB: %d\n", res.TotalBannedUsers)
-			fmt.Fprintf(out, "Monitored Groups/Channels : %d\n", res.TotalGroups)
-			fmt.Fprintf(out, "Total Checks Evaluated   : %d\n", res.TotalChecks)
-			fmt.Fprintf(out, "✅ Already Banned         : %d\n", res.AlreadyBanned)
-			fmt.Fprintf(out, "🔨 Newly Re-banned        : %d\n", res.RebannedCount)
-			fmt.Fprintf(out, "⚠️ Errors                 : %d\n", res.ErrorCount)
-			fmt.Fprintf(out, "⏱️ Elapsed Time           : %s\n", res.Duration.Round(time.Second))
-			fmt.Fprintf(out, "Dry Run Mode             : %t\n", opts.DryRun)
+			_, _ = fmt.Fprintf(out, "Total Banned Users in DB: %d\n", res.TotalBannedUsers)
+			_, _ = fmt.Fprintf(out, "Monitored Groups/Channels : %d\n", res.TotalGroups)
+			_, _ = fmt.Fprintf(out, "Total Checks Evaluated   : %d\n", res.TotalChecks)
+			_, _ = fmt.Fprintf(out, "✅ Already Banned         : %d\n", res.AlreadyBanned)
+			_, _ = fmt.Fprintf(out, "🔨 Newly Re-banned        : %d\n", res.RebannedCount)
+			_, _ = fmt.Fprintf(out, "⚠️ Errors                 : %d\n", res.ErrorCount)
+			_, _ = fmt.Fprintf(out, "⏱️ Elapsed Time           : %s\n", res.Duration.Round(time.Second))
+			_, _ = fmt.Fprintf(out, "Dry Run Mode             : %t\n", opts.DryRun)
 		}
 
 		if err != nil && !errors.Is(err, context.Canceled) {

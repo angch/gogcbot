@@ -86,16 +86,16 @@ Examples:
 		}
 
 		if opts.message == "" {
-			return fmt.Errorf("message is required\n-> Usage: gogcbot send <group_id> [message...]\n-> Action: Provide the message as an argument, via -m/--message, or pipe through stdin.")
+			return fmt.Errorf("message is required\n-> Usage: gogcbot send <group_id> [message...]\n-> Action: Provide the message as an argument, via -m/--message, or pipe through stdin")
 		}
 
 		cfg, err := config.LoadConfig(opts.configPath)
 		if err != nil {
-			return fmt.Errorf("failed to load configuration from '%s': %w\n-> Action: Ensure '%s' exists, or run 'gogcbot init-config' to create a default configuration.", opts.configPath, err, opts.configPath)
+			return fmt.Errorf("failed to load configuration from '%s': %w\n-> Action: Ensure '%s' exists, or run 'gogcbot init-config' to create a default configuration", opts.configPath, err, opts.configPath)
 		}
 
 		if cfg.TelegramToken == "" {
-			return fmt.Errorf("telegram_token is missing in configuration file '%s' (or GOGCBOT_TELEGRAM_TOKEN env variable).\n-> Action: Add your Telegram bot token to '%s' or export GOGCBOT_TELEGRAM_TOKEN=\"<your_token>\".", opts.configPath, opts.configPath)
+			return fmt.Errorf("telegram_token is missing in configuration file '%s' (or GOGCBOT_TELEGRAM_TOKEN env variable)\n-> Action: Add your Telegram bot token to '%s' or export GOGCBOT_TELEGRAM_TOKEN=\"<your_token>\"", opts.configPath, opts.configPath)
 		}
 
 		var database *db.DB
@@ -146,7 +146,7 @@ Examples:
 
 		b, err := bot.NewBot(cfg, database)
 		if err != nil {
-			return fmt.Errorf("failed to initialize Telegram bot engine: %w\n-> Action: Verify your Telegram Bot Token with @BotFather and ensure internet connectivity.", err)
+			return fmt.Errorf("failed to initialize Telegram bot engine: %w\n-> Action: Verify your Telegram Bot Token with @BotFather and ensure internet connectivity", err)
 		}
 
 		botOpts := bot.SendMessageOptions{
@@ -157,7 +157,7 @@ Examples:
 
 		sentMsgs, err := b.SendMessage(chatID, opts.message, botOpts)
 		if err != nil {
-			return fmt.Errorf("failed to send message to group %d: %w\n-> Action: Ensure the bot is added to group %d with message sending permissions.", chatID, err, chatID)
+			return fmt.Errorf("failed to send message to group %d: %w\n-> Action: Ensure the bot is added to group %d with message sending permissions", chatID, err, chatID)
 		}
 
 		if len(sentMsgs) == 1 {
@@ -322,12 +322,12 @@ func parseSendArgs(rawArgs []string, defaultCfg string) (*parsedSendArgs, error)
 		}
 
 		if strings.HasPrefix(arg, "--") {
-			return nil, fmt.Errorf("unknown flag: %s\nRun 'gogcbot send --help' for usage.", arg)
+			return nil, fmt.Errorf("unknown flag: %s\nRun 'gogcbot send --help' for usage", arg)
 		}
 
 		// Check if it's a single dash flag that isn't a negative number or stdin indicator '-'
 		if strings.HasPrefix(arg, "-") && !negativeNumRegex.MatchString(arg) && arg != "-" {
-			return nil, fmt.Errorf("unknown shorthand flag: '%s'\nRun 'gogcbot send --help' for usage.", arg)
+			return nil, fmt.Errorf("unknown shorthand flag: '%s'\nRun 'gogcbot send --help' for usage", arg)
 		}
 
 		opts.positional = append(opts.positional, arg)
@@ -396,10 +396,10 @@ func resolveTargetGroupID(input string, database *db.DB) (int64, string, error) 
 				for _, m := range matches {
 					titles = append(titles, fmt.Sprintf("- %s (ID: %d)", m.Title, m.ChatID))
 				}
-				return 0, "", fmt.Errorf("multiple groups matched '%s':\n%s\n-> Action: Please specify the numeric group ID directly.", input, strings.Join(titles, "\n"))
+				return 0, "", fmt.Errorf("multiple groups matched '%s':\n%s\n-> Action: Please specify the numeric group ID directly", input, strings.Join(titles, "\n"))
 			}
 		}
-		return 0, "", fmt.Errorf("group '%s' not found in database\n-> Action: Please provide the numeric Telegram group chat ID (e.g. -1001234567890).", input)
+		return 0, "", fmt.Errorf("group '%s' not found in database\n-> Action: Please provide the numeric Telegram group chat ID (e.g. -1001234567890)", input)
 	}
 
 	return 0, "", fmt.Errorf("invalid group ID '%s': must be a numeric Telegram chat ID (e.g. -1001234567890)", input)

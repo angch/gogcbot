@@ -31,7 +31,7 @@ in Markdown format.`,
 
 		goodUsers, badUsers, err := database.GetUserDirectoryReport(cfg.SuperAdminID)
 		if err != nil {
-			return fmt.Errorf("failed to generate user directory report: %w\n-> Action: Ensure the database schema is intact and accessible.", err)
+			return fmt.Errorf("failed to generate user directory report: %w\n-> Action: Ensure the database schema is intact and accessible", err)
 		}
 
 		opts := db.UserReportOptions{

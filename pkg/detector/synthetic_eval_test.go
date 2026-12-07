@@ -10,10 +10,9 @@ import (
 )
 
 type syntheticCase struct {
-	name      string
-	ctx       *TriggerContext
-	wantSpam  bool
-	checkNote string
+	name     string
+	ctx      *TriggerContext
+	wantSpam bool
 }
 
 func buildSyntheticEvalDetector() *Detector {
@@ -164,9 +163,10 @@ func TestSyntheticEvaluation_100Cases(t *testing.T) {
 	// Established / normal messages (15 cases)
 	for i := 0; i < 15; i++ {
 		text := fmt.Sprintf("Hello everyone, quick question about Go channel buffering #%d", i+1)
-		if i%3 == 0 {
+		switch i % 3 {
+		case 0:
 			text = "How do I use select with context cancellation in Go?"
-		} else if i%3 == 1 {
+		case 1:
 			text = "Thanks for the help, I fixed the nil pointer!"
 		}
 		cases = append(cases, syntheticCase{

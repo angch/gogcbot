@@ -109,7 +109,7 @@ var serviceStatusCmd = &cobra.Command{
 			fmt.Println("-> Action: Run 'sudo gogcbot service install' to install the service.")
 			return nil
 		} else if err != nil {
-			return fmt.Errorf("failed to get service status: %w\n-> Action: Ensure systemd / OS service manager is active on your system.", err)
+			return fmt.Errorf("failed to get service status: %w\n-> Action: Ensure systemd / OS service manager is active on your system", err)
 		}
 
 		statusStr := "Unknown"
