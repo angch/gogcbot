@@ -1106,6 +1106,25 @@ func BuildDetector(cfg *config.Config, database *db.DB) *detector.Detector {
 }
 
 func trainStatisticalProfileModelFromDB(database *db.DB, minDF int) *detector.StatisticalProfileModel {
+	photoByUID := make(map[int64]*detector.PhotoAnalysis)
+	if cached, err := database.ListCachedPhotos("cached", "", 2000); err == nil {
+		for _, cp := range cached {
+			if cp.UserID == 0 {
+				continue
+			}
+			if _, exists := photoByUID[cp.UserID]; !exists {
+				photoByUID[cp.UserID] = &detector.PhotoAnalysis{
+					Analyzed:          true,
+					Width:             cp.Width,
+					Height:            cp.Height,
+					EdgeDensity:       cp.EdgeDensity,
+					UniformRatio:      cp.UniformRatio,
+					IsGraphicOrBanner: cp.IsGraphicOrBanner,
+				}
+			}
+		}
+	}
+
 	var samples []detector.ProfileSample
 	seenGood := make(map[int64]bool)
 
@@ -1119,6 +1138,9 @@ func trainStatisticalProfileModelFromDB(database *db.DB, minDF int) *detector.St
 				PersonalChatTitle:    kg.PersonalChatTitle,
 				PersonalChatUsername: kg.PersonalChatUsername,
 				BusinessIntro:        kg.BusinessIntro,
+				HasPhoto:             kg.HasPhoto,
+				PhotoCount:           kg.PhotoCount,
+				Photo:                photoByUID[kg.UserID],
 				IsBad:                false,
 			})
 		}
@@ -1130,11 +1152,15 @@ func trainStatisticalProfileModelFromDB(database *db.DB, minDF int) *detector.St
 			}
 			seenGood[u.UserID] = true
 			var bio, pct, pcu, bi string
+			var hasPhoto bool
+			var photoCount int
 			if p, err := database.GetUserProfile(u.UserID); err == nil && p != nil {
 				bio = p.Bio
 				pct = p.PersonalChatTitle
 				pcu = p.PersonalChatUsername
 				bi = p.BusinessIntro
+				hasPhoto = p.HasPhoto
+				photoCount = p.PhotoCount
 			}
 			samples = append(samples, detector.ProfileSample{
 				Username:             u.Username,
@@ -1143,6 +1169,9 @@ func trainStatisticalProfileModelFromDB(database *db.DB, minDF int) *detector.St
 				PersonalChatTitle:    pct,
 				PersonalChatUsername: pcu,
 				BusinessIntro:        bi,
+				HasPhoto:             hasPhoto,
+				PhotoCount:           photoCount,
+				Photo:                photoByUID[u.UserID],
 				IsBad:                false,
 			})
 		}
@@ -1156,6 +1185,9 @@ func trainStatisticalProfileModelFromDB(database *db.DB, minDF int) *detector.St
 				PersonalChatTitle:    kb.PersonalChatTitle,
 				PersonalChatUsername: kb.PersonalChatUsername,
 				BusinessIntro:        kb.BusinessIntro,
+				HasPhoto:             kb.HasPhoto,
+				PhotoCount:           kb.PhotoCount,
+				Photo:                photoByUID[kb.UserID],
 				IsBad:                true,
 			})
 		}

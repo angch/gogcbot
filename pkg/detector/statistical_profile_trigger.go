@@ -31,6 +31,9 @@ type ProfileSample struct {
 	PersonalChatTitle    string
 	PersonalChatUsername string
 	BusinessIntro        string
+	HasPhoto             bool
+	PhotoCount           int
+	Photo                *PhotoAnalysis
 	IsBad                bool
 }
 
@@ -346,6 +349,47 @@ func extractProfileFeatureSet(s ProfileSample) map[string]bool {
 	if allSig.highSepDen {
 		featSet["st:high_sep_density"] = true
 	}
+
+	// Visual / avatar signals (supporting features only; never trigger standalone without text evidence).
+	if s.HasPhoto {
+		if s.PhotoCount == 1 {
+			featSet["img:single_photo"] = true
+		} else if s.PhotoCount >= 2 {
+			featSet["img:multi_photo"] = true
+		}
+	}
+	if s.Photo != nil && s.Photo.Analyzed {
+		if s.Photo.IsGraphicOrBanner {
+			featSet["img:graphic_banner"] = true
+		}
+		if s.Photo.Width > 0 && s.Photo.Height > 0 && (s.Photo.Width < 160 || s.Photo.Height < 160) {
+			featSet["img:low_res"] = true
+		}
+		if s.Photo.UniformRatio >= 0.45 {
+			featSet["img:unif_high"] = true
+		}
+		if s.Photo.EdgeDensity >= 0.25 {
+			featSet["img:edge_high"] = true
+		}
+		if s.Photo.BimodalRatio >= 0.40 {
+			featSet["img:bimodal_high"] = true
+		}
+		if s.Photo.SkinToneRatio >= 0.25 {
+			featSet["img:skin_high"] = true
+		}
+		if s.Photo.AxisAlignedEdgeRatio >= 0.75 {
+			featSet["img:axis_aligned"] = true
+		}
+		if s.Photo.GrayscaleRatio >= 0.85 {
+			featSet["img:grayscale"] = true
+		}
+		if s.Photo.Top3ColorRatio >= 0.70 {
+			featSet["img:flat_palette"] = true
+		}
+		if s.Photo.HasQRPattern {
+			featSet["img:qr_pattern"] = true
+		}
+	}
 	return featSet
 }
 
@@ -417,6 +461,9 @@ func (t *StatisticalProfileTrigger) Evaluate(ctx *TriggerContext) (*TriggerResul
 		PersonalChatTitle:    ctx.PersonalChatTitle,
 		PersonalChatUsername: ctx.PersonalChatUsername,
 		BusinessIntro:        ctx.BusinessIntro,
+		HasPhoto:             ctx.HasPhoto,
+		PhotoCount:           ctx.PhotoCount,
+		Photo:                ctx.PhotoAnalysis,
 	}
 	prob, topFeats := t.model.PredictBadProbWithReasons(sample, 3)
 	topStr := ""

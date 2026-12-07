@@ -28,6 +28,8 @@ type PhotoAnalysis struct {
 	CornerEdgeDensity    float64  `json:"corner_edge_density,omitempty"`
 	CenterEdgeDensity    float64  `json:"center_edge_density,omitempty"`
 	Blockiness           float64  `json:"blockiness,omitempty"`
+	BimodalRatio         float64  `json:"bimodal_ratio,omitempty"`
+	SkinToneRatio        float64  `json:"skin_tone_ratio,omitempty"`
 	TextBandRatio        float64  `json:"text_band_ratio,omitempty"`
 	HasTextBands         bool     `json:"has_text_bands,omitempty"`
 	HasQRPattern         bool     `json:"has_qr_pattern,omitempty"`
@@ -84,6 +86,8 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 	var colorBuckets [4096]int
 	totalSamples := nx * ny
 	grayscalePixels := 0
+	bimodalPixels := 0
+	skinPixels := 0
 
 	for y := 0; y < ny; y++ {
 		sy := bounds.Min.Y + (y*h)/ny
@@ -92,11 +96,18 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 			sx := bounds.Min.X + (x*w)/nx
 			r8, g8, b8 := safeRGB8(img, sx, sy)
 
-			lums[rowOff+x] = 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
+			lum := 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
+			lums[rowOff+x] = lum
+			if lum < 30.0 || lum > 225.0 {
+				bimodalPixels++
+			}
 			mx := max(r8, max(g8, b8))
 			mn := min(r8, min(g8, b8))
 			if mx-mn < 12 {
 				grayscalePixels++
+			}
+			if r8 > 95 && g8 > 40 && b8 > 20 && int(mx)-int(mn) > 15 && int(r8)-int(g8) > 15 && r8 > g8 && r8 > b8 {
+				skinPixels++
 			}
 
 			// Quantize RGB to 4 bits per channel (4096 buckets) to measure flat/uniform backgrounds.
@@ -118,6 +129,8 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 	res.UniformRatio = float64(top1) / float64(totalSamples)
 	res.Top3ColorRatio = float64(top1+top2+top3) / float64(totalSamples)
 	res.GrayscaleRatio = float64(grayscalePixels) / float64(totalSamples)
+	res.BimodalRatio = float64(bimodalPixels) / float64(totalSamples)
+	res.SkinToneRatio = float64(skinPixels) / float64(totalSamples)
 
 	// Measure high-contrast edges, center vs corner density, and axis-aligned orientation.
 	edgePairs := 0
