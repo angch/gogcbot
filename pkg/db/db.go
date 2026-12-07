@@ -5109,10 +5109,14 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 		return nil, -1, err
 	}
 
+	flippedTarget := flipDHashHorizontal(targetDHash)
 	var best *CachedPhoto
 	bestDist := maxHamming + 1
 	for _, e := range entries {
 		dist := bits.OnesCount64(targetDHash ^ e.dhash)
+		if fDist := bits.OnesCount64(flippedTarget ^ e.dhash); fDist < dist {
+			dist = fDist
+		}
 		if dist <= maxHamming && dist < bestDist {
 			best = &CachedPhoto{
 				FileUniqueID: e.fileUniqueID,
@@ -5130,6 +5134,19 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 		return best, bestDist, nil
 	}
 	return nil, -1, nil
+}
+
+// flipDHashHorizontal transforms a 64-bit 8x8-row dHash into its horizontally mirrored
+// equivalent by reversing and inverting each 8-bit row.
+func flipDHashHorizontal(h uint64) uint64 {
+	var out uint64
+	for y := 0; y < 8; y++ {
+		shift := uint(y * 8)
+		row := uint8(h >> shift)
+		flippedRow := bits.Reverse8(row) ^ 0xFF
+		out |= uint64(flippedRow) << shift
+	}
+	return out
 }
 
 func (d *DB) getBadDHashEntries() ([]badDHashEntry, error) {

@@ -22,6 +22,9 @@ type PhotoAnalysis struct {
 	DHash             string   `json:"dhash,omitempty"`
 	EdgeDensity       float64  `json:"edge_density"`
 	UniformRatio      float64  `json:"uniform_ratio"`
+	TextBandRatio     float64  `json:"text_band_ratio,omitempty"`
+	HasTextBands      bool     `json:"has_text_bands,omitempty"`
+	HasQRPattern      bool     `json:"has_qr_pattern,omitempty"`
 	IsGraphicOrBanner bool     `json:"is_graphic_or_banner"`
 	RiskScore         int      `json:"risk_score"`
 	Signals           []string `json:"signals,omitempty"`
@@ -139,9 +142,183 @@ func AnalyzeProfilePhoto(data []byte) *PhotoAnalysis {
 		res.Signals = append(res.Signals, "low_res_avatar")
 	}
 
+	res.TextBandRatio, res.HasTextBands = detectTextBands(lums, nx, ny)
+	if res.HasTextBands {
+		res.Signals = append(res.Signals, "text_band_layout")
+	}
+
+	res.HasQRPattern = detectQRFinderPattern(lums, nx, ny)
+	if res.HasQRPattern {
+		res.Signals = append(res.Signals, "qr_finder_pattern")
+	}
+
 	res.DHash = computeDHash(img)
 
 	return res
+}
+
+// detectTextBands measures horizontal bands of high-frequency vertical strokes
+// separated by quieter gaps, characteristic of promotional text banners.
+func detectTextBands(lums []float64, nx, ny int) (float64, bool) {
+	if nx < 8 || ny < 8 || len(lums) < nx*ny {
+		return 0, false
+	}
+	const strokeThreshold = 35.0
+	activeRows := 0
+	bandSwitches := 0
+	prevActive := false
+	for y := 0; y < ny; y++ {
+		rowOff := y * nx
+		transitions := 0
+		for x := 0; x+1 < nx; x++ {
+			if math.Abs(lums[rowOff+x]-lums[rowOff+x+1]) >= strokeThreshold {
+				transitions++
+			}
+		}
+		active := transitions >= 5
+		if active {
+			activeRows++
+		}
+		if y > 0 && active != prevActive {
+			bandSwitches++
+		}
+		prevActive = active
+	}
+	ratio := float64(activeRows) / float64(ny)
+	hasBands := activeRows >= 4 && bandSwitches >= 4 && ratio >= 0.12 && ratio <= 0.85
+	return ratio, hasBands
+}
+
+// detectQRFinderPattern scans a binarized luminance grid for 2D 1:1:3:1:1 QR finder patterns.
+func detectQRFinderPattern(lums []float64, nx, ny int) bool {
+	if nx < 14 || ny < 14 || len(lums) < nx*ny {
+		return false
+	}
+	var sum float64
+	for _, v := range lums {
+		sum += v
+	}
+	thresh := sum / float64(len(lums))
+
+	isDark := func(x, y int) bool {
+		return lums[y*nx+x] < thresh
+	}
+	matchesRatio := func(c [5]int) bool {
+		total := c[0] + c[1] + c[2] + c[3] + c[4]
+		if total < 7 {
+			return false
+		}
+		unit := float64(total) / 7.0
+		maxVar := unit * 0.40
+		if maxVar < 0.6 {
+			maxVar = 0.6
+		}
+		return math.Abs(float64(c[0])-unit) <= maxVar &&
+			math.Abs(float64(c[1])-unit) <= maxVar &&
+			math.Abs(float64(c[2])-3*unit) <= 2.5*maxVar &&
+			math.Abs(float64(c[3])-unit) <= maxVar &&
+			math.Abs(float64(c[4])-unit) <= maxVar
+	}
+
+	checkVertical := func(cx, cy int) bool {
+		var c [5]int
+		y := cy
+		for y >= 0 && isDark(cx, y) {
+			c[2]++
+			y--
+		}
+		if y < 0 {
+			return false
+		}
+		for y >= 0 && !isDark(cx, y) {
+			c[1]++
+			y--
+		}
+		if y < 0 {
+			return false
+		}
+		for y >= 0 && isDark(cx, y) {
+			c[0]++
+			y--
+		}
+		y = cy + 1
+		for y < ny && isDark(cx, y) {
+			c[2]++
+			y++
+		}
+		if y >= ny {
+			return false
+		}
+		for y < ny && !isDark(cx, y) {
+			c[3]++
+			y++
+		}
+		if y >= ny {
+			return false
+		}
+		for y < ny && isDark(cx, y) {
+			c[4]++
+			y++
+		}
+		return c[0] > 0 && c[1] > 0 && c[2] > 0 && c[3] > 0 && c[4] > 0 && matchesRatio(c)
+	}
+
+	type finderPt struct{ x, y int }
+	var centers []finderPt
+	recordFinder := func(cx, cy int) bool {
+		for _, pt := range centers {
+			if (cx-pt.x)*(cx-pt.x)+(cy-pt.y)*(cy-pt.y) <= 25 {
+				return false
+			}
+		}
+		centers = append(centers, finderPt{x: cx, y: cy})
+		return len(centers) >= 2
+	}
+
+	for y := 2; y < ny-2; y++ {
+		var c [5]int
+		state := 0
+		for x := 0; x < nx; x++ {
+			dark := isDark(x, y)
+			if dark {
+				switch state {
+				case 0, 2, 4:
+					c[state]++
+				case 1, 3:
+					state++
+					c[state]++
+				}
+			} else {
+				switch state {
+				case 1, 3:
+					c[state]++
+				case 0, 2:
+					state++
+					c[state]++
+				case 4:
+					if matchesRatio(c) {
+						cx := x - c[4] - c[3] - c[2]/2
+						if cx >= 0 && cx < nx && checkVertical(cx, y) && recordFinder(cx, y) {
+							return true
+						}
+					}
+					c[0] = c[2]
+					c[1] = c[3]
+					c[2] = c[4]
+					c[3] = 1
+					c[4] = 0
+					state = 3
+				}
+			}
+		}
+		if state == 4 && matchesRatio(c) {
+			cx := nx - c[4] - c[3] - c[2]/2
+			if cx >= 0 && cx < nx && checkVertical(cx, y) && recordFinder(cx, y) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // computeDHash computes a non-reversible 64-bit difference hash (9x8 luminance grid)
