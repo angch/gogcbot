@@ -105,7 +105,7 @@ func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 			fileID = prof.PhotoSmallFileID
 		}
 
-		photoBytes, err := b.DownloadProfilePhoto(&prof)
+		analysis, cp, matchedBad, err := b.analyzeAndStoreProfilePhoto(&prof, cand.IsBanned, dir)
 		if err != nil {
 			status := "error"
 			errStr := err.Error()
@@ -121,24 +121,16 @@ func (b *Bot) RunPhotoCachePass(ctx context.Context) int {
 				Error:        errStr,
 				FetchedAt:    time.Now(),
 			})
+		} else if cp == nil {
+			log.Printf("[Photo Cache] Failed to process photo %s", key)
 		} else {
-			analysis := detector.AnalyzeProfilePhoto(photoBytes)
-			matchedBad := b.applyBadPhotoHashMatch(photoBytes, analysis)
-			// Never persist raw bytes for banned or bad-hash-matched profiles: fingerprint in-memory only.
-			writeToDisk := !cand.IsBanned && !matchedBad
-			cp, saveErr := processAndSavePhotoBytesWithAnalysis(dir, key, prof.UserID, fileID, photoBytes, analysis, writeToDisk)
-			if saveErr != nil {
-				log.Printf("[Photo Cache] Failed to process photo %s: %v", key, saveErr)
+			if err := b.db.UpsertCachedPhoto(cp); err != nil {
+				log.Printf("[Photo Cache] Failed to record cached_photos for %s: %v", key, err)
 			} else {
-				if matchedBad && cp != nil {
-					cp.Label = analysis.MatchLabel
-					cp.AuditReason = fmt.Sprintf("matched_bad_photo_hash:dist=%d", analysis.MatchDistance)
-				}
-				if err := b.db.UpsertCachedPhoto(cp); err != nil {
-					log.Printf("[Photo Cache] Failed to record cached_photos for %s: %v", key, err)
-				} else {
-					cachedCount++
-				}
+				cachedCount++
+			}
+			if !cand.IsBanned && matchedBad && analysis != nil {
+				b.enforceBadPhotoMatch(&prof, analysis)
 			}
 		}
 
@@ -185,6 +177,13 @@ func (b *Bot) applyBadPhotoHashMatch(data []byte, analysis *detector.PhotoAnalys
 	}
 	sum := sha256.Sum256(data)
 	shaHex := hex.EncodeToString(sum[:])
+	return b.applyBadPhotoHashes(shaHex, analysis)
+}
+
+func (b *Bot) applyBadPhotoHashes(shaHex string, analysis *detector.PhotoAnalysis) bool {
+	if b.db == nil || analysis == nil {
+		return false
+	}
 	matched, dist, err := b.db.MatchBadPhotoHash(shaHex, analysis.DHash, 6)
 	if err != nil || matched == nil {
 		return false
@@ -195,6 +194,128 @@ func (b *Bot) applyBadPhotoHashMatch(data []byte, analysis *detector.PhotoAnalys
 	return true
 }
 
+// analyzeAndStoreProfilePhoto downloads (or reuses cached_photos metadata for) a profile photo,
+// runs visual + bad-hash analysis, and persists benign files to disk when dir != "".
+func (b *Bot) analyzeAndStoreProfilePhoto(prof *db.UserProfile, isBanned bool, dir string) (*detector.PhotoAnalysis, *db.CachedPhoto, bool, error) {
+	if prof == nil {
+		return nil, nil, false, fmt.Errorf("nil profile")
+	}
+	key := db.PhotoUniqueKey(prof)
+	fileID := prof.PhotoFileID
+	if fileID == "" {
+		fileID = prof.PhotoSmallFileID
+	}
+
+	photoBytes, err := b.DownloadProfilePhoto(prof)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	sum := sha256.Sum256(photoBytes)
+	shaHex := hex.EncodeToString(sum[:])
+	analysis := detector.AnalyzeProfilePhoto(photoBytes)
+	matchedBad := b.applyBadPhotoHashes(shaHex, analysis)
+
+	writeToDisk := dir != "" && !isBanned && !matchedBad
+	cp, saveErr := processAndSavePhotoBytesWithHash(dir, key, prof.UserID, fileID, photoBytes, shaHex, analysis, writeToDisk)
+	if saveErr != nil {
+		return analysis, nil, matchedBad, nil
+	}
+	if matchedBad && cp != nil {
+		cp.Label = analysis.MatchLabel
+		cp.AuditReason = fmt.Sprintf("matched_bad_photo_hash:dist=%d", analysis.MatchDistance)
+	}
+	return analysis, cp, matchedBad, nil
+}
+
+// analyzeProfilePhotoWithCache checks cached_photos before downloading from Telegram,
+// and records newly downloaded fingerprints back to cached_photos.
+func (b *Bot) analyzeProfilePhotoWithCache(prof *db.UserProfile, isBanned bool) *detector.PhotoAnalysis {
+	if prof == nil {
+		return nil
+	}
+	key := db.PhotoUniqueKey(prof)
+	if b.db != nil && key != "" {
+		if existing, err := b.db.GetCachedPhoto(key); err == nil && existing != nil && existing.SHA256 != "" && existing.Width > 0 {
+			analysis := &detector.PhotoAnalysis{
+				Analyzed:          true,
+				Format:            existing.Format,
+				Width:             existing.Width,
+				Height:            existing.Height,
+				ByteSize:          existing.ByteSize,
+				DHash:             existing.DHash,
+				EdgeDensity:       existing.EdgeDensity,
+				UniformRatio:      existing.UniformRatio,
+				IsGraphicOrBanner: existing.IsGraphicOrBanner,
+				RiskScore:         existing.RiskScore,
+			}
+			if existing.RiskScore > 0 {
+				analysis.Signals = append(analysis.Signals, "photo_verified")
+			}
+			if existing.IsGraphicOrBanner {
+				analysis.Signals = append(analysis.Signals, "graphic_or_text_banner")
+			}
+			if existing.Width < 160 || existing.Height < 160 {
+				analysis.Signals = append(analysis.Signals, "low_res_avatar")
+			}
+			b.applyBadPhotoHashes(existing.SHA256, analysis)
+			return analysis
+		}
+	}
+
+	dir := ""
+	if b.cfg != nil && b.cfg.PhotoCache.Enabled {
+		dir = b.photoCacheDir()
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	analysis, cp, _, _ := b.analyzeAndStoreProfilePhoto(prof, isBanned, dir)
+	if cp != nil && b.db != nil {
+		_ = b.db.UpsertCachedPhoto(cp)
+	}
+	return analysis
+}
+
+func (b *Bot) enforceBadPhotoMatch(prof *db.UserProfile, analysis *detector.PhotoAnalysis) {
+	if b.db == nil || prof == nil || analysis == nil || !analysis.MatchedBadHash {
+		return
+	}
+	user, err := b.db.GetUserByID(prof.UserID)
+	if err != nil || user == nil || user.IsBanned || user.IsAdmin || user.Reputation >= 100 {
+		return
+	}
+	if b.cfg == nil || !b.cfg.Detector.Enabled || !b.cfg.Detector.ProfileRisk.Enabled {
+		return
+	}
+	maxRep := b.cfg.Detector.ProfileRisk.MaxReputation
+	if maxRep <= 0 {
+		maxRep = 5
+	}
+	if user.Reputation > maxRep {
+		return
+	}
+	log.Printf("[Photo Cache] Unbanned user %d (@%s) photo matched known-bad hash (label=%s, dist=%d). Evaluating profile_risk...",
+		user.UserID, user.Username, analysis.MatchLabel, analysis.MatchDistance)
+	tCtx := &detector.TriggerContext{
+		User:                 user,
+		UserBio:              prof.Bio,
+		LanguageCode:         user.LanguageCode,
+		IsPremium:            user.IsPremium || prof.IsPremium,
+		HasPrivateForwards:   prof.HasPrivateForwards,
+		PersonalChatTitle:    prof.PersonalChatTitle,
+		PersonalChatUsername: prof.PersonalChatUsername,
+		BusinessIntro:        prof.BusinessIntro,
+		HasPhoto:             prof.HasPhoto,
+		PhotoCount:           prof.PhotoCount,
+		PhotoAnalysis:        analysis,
+	}
+	if results, err := b.EvaluateProfileRiskFallback(tCtx, prof); err == nil {
+		for _, res := range results {
+			if res != nil && res.Triggered {
+				b.ExecuteActions(0, user, nil, res.Actions)
+			}
+		}
+	}
+}
+
 func processAndSavePhotoBytes(dir, key string, userID int64, fileID string, data []byte, writeToDisk bool) (*db.CachedPhoto, error) {
 	return processAndSavePhotoBytesWithAnalysis(dir, key, userID, fileID, data, detector.AnalyzeProfilePhoto(data), writeToDisk)
 }
@@ -202,6 +323,10 @@ func processAndSavePhotoBytes(dir, key string, userID int64, fileID string, data
 func processAndSavePhotoBytesWithAnalysis(dir, key string, userID int64, fileID string, data []byte, analysis *detector.PhotoAnalysis, writeToDisk bool) (*db.CachedPhoto, error) {
 	sum := sha256.Sum256(data)
 	shaHex := hex.EncodeToString(sum[:])
+	return processAndSavePhotoBytesWithHash(dir, key, userID, fileID, data, shaHex, analysis, writeToDisk)
+}
+
+func processAndSavePhotoBytesWithHash(dir, key string, userID int64, fileID string, data []byte, shaHex string, analysis *detector.PhotoAnalysis, writeToDisk bool) (*db.CachedPhoto, error) {
 
 	ext := "bin"
 	if analysis != nil && analysis.Format != "" {

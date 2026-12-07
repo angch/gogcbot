@@ -807,11 +807,11 @@ func (b *Bot) EvaluateProfileRiskFallback(tCtx *detector.TriggerContext, profile
 	}
 
 	if b.cfg.Detector.ProfileRisk.FetchPhoto && tCtx.PhotoAnalysis == nil && profile != nil && (profile.PhotoFileID != "" || profile.PhotoSmallFileID != "") && trig.NeedsPhotoAnalysis(tCtx) {
-		if photoBytes, err := b.DownloadProfilePhoto(profile); err != nil {
-			log.Printf("[Profile Risk] Could not download profile photo for user %d: %v", profile.UserID, err)
+		isBanned := tCtx.User != nil && tCtx.User.IsBanned
+		if analysis := b.analyzeProfilePhotoWithCache(profile, isBanned); analysis != nil {
+			tCtx.PhotoAnalysis = analysis
 		} else {
-			tCtx.PhotoAnalysis = detector.AnalyzeProfilePhoto(photoBytes)
-			b.applyBadPhotoHashMatch(photoBytes, tCtx.PhotoAnalysis)
+			log.Printf("[Profile Risk] Could not download profile photo for user %d", profile.UserID)
 		}
 	}
 

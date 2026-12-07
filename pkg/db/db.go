@@ -4850,6 +4850,38 @@ func (d *DB) PurgeExpiredCachedPhotos(cutoff time.Time) ([]string, error) {
 	return paths, err
 }
 
+// GetCachedPhoto fetches a single cached_photos record by file_unique_id.
+func (d *DB) GetCachedPhoto(fileUniqueID string) (*CachedPhoto, error) {
+	if fileUniqueID == "" {
+		return nil, sql.ErrNoRows
+	}
+	var cp CachedPhoto
+	var rawFetched, rawPurged any
+	err := d.QueryRow(`
+		SELECT file_unique_id, user_id, file_id, local_path, format, byte_size, sha256, dhash,
+		       width, height, edge_density, uniform_ratio, is_graphic_or_banner, risk_score,
+		       label, status, audit_reason, error, fetched_at, purged_at
+		FROM cached_photos
+		WHERE file_unique_id = ?
+	`, fileUniqueID).Scan(
+		&cp.FileUniqueID, &cp.UserID, &cp.FileID, &cp.LocalPath, &cp.Format, &cp.ByteSize,
+		&cp.SHA256, &cp.DHash, &cp.Width, &cp.Height, &cp.EdgeDensity, &cp.UniformRatio,
+		&cp.IsGraphicOrBanner, &cp.RiskScore, &cp.Label, &cp.Status, &cp.AuditReason,
+		&cp.Error, &rawFetched, &rawPurged,
+	)
+	if err != nil {
+		return nil, err
+	}
+	cp.FetchedAt = parseTime(rawFetched)
+	if rawPurged != nil {
+		pt := parseTime(rawPurged)
+		if !pt.IsZero() {
+			cp.PurgedAt = &pt
+		}
+	}
+	return &cp, nil
+}
+
 // ListCachedPhotos returns cached_photos audit records filtered by optional status and label.
 func (d *DB) ListCachedPhotos(statusFilter, labelFilter string, limit int) ([]CachedPhoto, error) {
 	if limit <= 0 {
