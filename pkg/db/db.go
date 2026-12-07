@@ -270,13 +270,16 @@ func OpenDB(dbPath string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open SQLite database at '%s': %w\n-> Action: Check file access permissions for '%s'.", dbPath, err, dbPath)
 	}
+	sqliteDB.SetMaxOpenConns(1)
 
 	if err := sqliteDB.Ping(); err != nil {
+		_ = sqliteDB.Close()
 		return nil, fmt.Errorf("failed to connect to SQLite database at '%s': %w\n-> Action: Verify SQLite file is not corrupted or locked by another process.", dbPath, err)
 	}
 
 	database := &DB{DB: sqliteDB, path: dbPath}
 	if err := database.AutoMigrate(); err != nil {
+		_ = sqliteDB.Close()
 		return nil, fmt.Errorf("failed to initialize SQLite database schema: %w\n-> Action: Ensure database path '%s' is writable.", err, dbPath)
 	}
 
@@ -296,8 +299,7 @@ func (d *DB) BackupTo(destPath string) error {
 	// Remove destination file if it already exists, as VACUUM INTO requires target file to NOT exist
 	_ = os.Remove(destPath)
 
-	escapedPath := strings.ReplaceAll(destPath, "'", "''")
-	_, err := d.Exec(fmt.Sprintf("VACUUM INTO '%s';", escapedPath))
+	_, err := d.Exec(`VACUUM INTO ?;`, destPath)
 	if err == nil {
 		return nil
 	}
@@ -1905,10 +1907,12 @@ func (d *DB) GetUserReputationLogs(userID int64, limit int) ([]ReputationLog, er
 		WHERE user_id = ?
 		ORDER BY created_at DESC
 	`
+	args := []any{userID}
 	if limit > 0 {
-		query += fmt.Sprintf(" LIMIT %d", limit)
+		query += " LIMIT ?"
+		args = append(args, limit)
 	}
-	rows, err := d.Query(query, userID)
+	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1922,7 +1926,7 @@ func (d *DB) GetUserReputationLogs(userID int64, limit int) ([]ReputationLog, er
 		}
 		logs = append(logs, rl)
 	}
-	return logs, nil
+	return logs, rows.Err()
 }
 
 // GetUserFlaggedPosts returns the moderation and trigger ban history for a user.
@@ -1933,10 +1937,12 @@ func (d *DB) GetUserFlaggedPosts(userID int64, limit int) ([]FlaggedPost, error)
 		WHERE user_id = ?
 		ORDER BY flagged_at DESC
 	`
+	args := []any{userID}
 	if limit > 0 {
-		query += fmt.Sprintf(" LIMIT %d", limit)
+		query += " LIMIT ?"
+		args = append(args, limit)
 	}
-	rows, err := d.Query(query, userID)
+	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1954,7 +1960,7 @@ func (d *DB) GetUserFlaggedPosts(userID int64, limit int) ([]FlaggedPost, error)
 		}
 		posts = append(posts, fp)
 	}
-	return posts, nil
+	return posts, rows.Err()
 }
 
 // User Join Methods
@@ -2057,10 +2063,12 @@ func (d *DB) GetUserJoins(userID int64, limit int) ([]UserJoin, error) {
 		WHERE user_id = ?
 		ORDER BY joined_at DESC
 	`
+	args := []any{userID}
 	if limit > 0 {
-		query += fmt.Sprintf(" LIMIT %d", limit)
+		query += " LIMIT ?"
+		args = append(args, limit)
 	}
-	rows, err := d.Query(query, userID)
+	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2074,7 +2082,7 @@ func (d *DB) GetUserJoins(userID int64, limit int) ([]UserJoin, error) {
 		}
 		joins = append(joins, uj)
 	}
-	return joins, nil
+	return joins, rows.Err()
 }
 
 // GetUserJoinCount returns the total number of channel/group joins logged for a user.
@@ -2668,11 +2676,13 @@ func (d *DB) GetUsersWithoutProfile(limit int) ([]User, error) {
 		WHERE p.user_id IS NULL
 		ORDER BY u.reputation DESC, u.created_at DESC
 	`
+	var args []any
 	if limit > 0 {
-		query += fmt.Sprintf(" LIMIT %d", limit)
+		query += " LIMIT ?"
+		args = append(args, limit)
 	}
 
-	rows, err := d.Query(query)
+	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2686,7 +2696,7 @@ func (d *DB) GetUsersWithoutProfile(limit int) ([]User, error) {
 		}
 		users = append(users, u)
 	}
-	return users, nil
+	return users, rows.Err()
 }
 
 // GetLowRepUsersForRescan queries unbanned, non-admin users with reputation <= maxRep
@@ -2730,7 +2740,8 @@ func (d *DB) GetLowRepUsersForRescan(maxRep int, cutoff time.Time, limit int) ([
 	}
 
 	if limit > 0 {
-		query += fmt.Sprintf(" LIMIT %d", limit)
+		query += " LIMIT ?"
+		args = append(args, limit)
 	}
 
 	rows, err := d.Query(query, args...)
@@ -2747,7 +2758,7 @@ func (d *DB) GetLowRepUsersForRescan(maxRep int, cutoff time.Time, limit int) ([
 		}
 		users = append(users, u)
 	}
-	return users, nil
+	return users, rows.Err()
 }
 
 // GetSleeperRescanCandidates returns unbanned, non-admin users with reputation <= maxRep
@@ -2823,19 +2834,14 @@ func (d *DB) GetSleeperRescanCandidates(maxRep int, now time.Time, fastInterval,
 }
 
 func (d *DB) GetAllUserProfiles(limit int) ([]UserProfile, error) {
-	query := `
-		SELECT user_id, username, first_name, last_name, language_code, is_premium, bio,
-		       has_private_forwards, personal_chat_title, personal_chat_username, business_intro,
-		       photo_file_id, photo_file_unique_id, photo_small_file_id, photo_small_file_unique_id,
-		       photo_count, has_photo, not_found, raw_json, fetched_at, updated_at
-		FROM user_profiles
-		ORDER BY updated_at DESC
-	`
+	query := `SELECT ` + userProfileSelectCols + ` FROM user_profiles ORDER BY updated_at DESC`
+	var args []any
 	if limit > 0 {
-		query += fmt.Sprintf(" LIMIT %d", limit)
+		query += " LIMIT ?"
+		args = append(args, limit)
 	}
 
-	rows, err := d.Query(query)
+	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2843,18 +2849,13 @@ func (d *DB) GetAllUserProfiles(limit int) ([]UserProfile, error) {
 
 	var profiles []UserProfile
 	for rows.Next() {
-		var p UserProfile
-		if err := rows.Scan(
-			&p.UserID, &p.Username, &p.FirstName, &p.LastName, &p.LanguageCode, &p.IsPremium, &p.Bio,
-			&p.HasPrivateForwards, &p.PersonalChatTitle, &p.PersonalChatUsername, &p.BusinessIntro,
-			&p.PhotoFileID, &p.PhotoFileUniqueID, &p.PhotoSmallFileID, &p.PhotoSmallFileUniqueID,
-			&p.PhotoCount, &p.HasPhoto, &p.NotFound, &p.RawJSON, &p.FetchedAt, &p.UpdatedAt,
-		); err != nil {
+		p, err := scanUserProfile(rows)
+		if err != nil {
 			return nil, err
 		}
 		profiles = append(profiles, p)
 	}
-	return profiles, nil
+	return profiles, rows.Err()
 }
 
 func (d *DB) GetUserProfileCount() (int, error) {
@@ -2929,6 +2930,7 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		var u User
 		var rawCreatedAt, rawUpdatedAt any
 		if err := rows.Scan(&u.UserID, &u.Username, &u.FirstName, &u.LastName, &u.Reputation, &u.WarnCount, &u.IsBanned, &u.IsAdmin, &rawCreatedAt, &rawUpdatedAt); err != nil {
+			rows.Close()
 			return nil, nil, fmt.Errorf("failed to scan user: %w", err)
 		}
 		u.CreatedAt = parseTime(rawCreatedAt)
@@ -2937,12 +2939,15 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		userCopy := u
 		userMap[u.UserID] = &userCopy
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
+	}
+	rows.Close()
 
 	// 2. Fetch message counts per user
 	msgCounts := make(map[int64]int)
-	msgRows, err := d.Query(`SELECT user_id, COUNT(*) FROM messages GROUP BY user_id`)
-	if err == nil {
-		defer msgRows.Close()
+	if msgRows, err := d.Query(`SELECT user_id, COUNT(*) FROM messages GROUP BY user_id`); err == nil {
 		for msgRows.Next() {
 			var uid int64
 			var cnt int
@@ -2950,6 +2955,7 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 				msgCounts[uid] = cnt
 			}
 		}
+		msgRows.Close()
 	}
 
 	// 3. Fetch flagged posts for ban resolutions
@@ -2959,13 +2965,11 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		resolvedAt *time.Time
 	}
 	flagBans := make(map[int64]flagBanInfo)
-	fpRows, err := d.Query(`
+	if fpRows, err := d.Query(`
 		SELECT user_id, reason, status, resolved_by, resolved_at
 		FROM flagged_posts
 		ORDER BY id ASC
-	`)
-	if err == nil {
-		defer fpRows.Close()
+	`); err == nil {
 		for fpRows.Next() {
 			var uid int64
 			var reason, status string
@@ -2985,6 +2989,7 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 				}
 			}
 		}
+		fpRows.Close()
 	}
 
 	// 4. Fetch reputation logs for approvals, shieldy verification, and ban logs
@@ -2992,13 +2997,11 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 	shieldyBonus := make(map[int64]bool)
 	repBanLogs := make(map[int64]RepLog)
 
-	rlRows, err := d.Query(`
+	if rlRows, err := d.Query(`
 		SELECT id, user_id, change_amount, reason, by_user_id, created_at
 		FROM reputation_logs
 		ORDER BY id ASC
-	`)
-	if err == nil {
-		defer rlRows.Close()
+	`); err == nil {
 		for rlRows.Next() {
 			var rl RepLog
 			var rawCreatedAt any
@@ -3019,6 +3022,7 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 				}
 			}
 		}
+		rlRows.Close()
 	}
 
 	// 5. Categorize each user into Good or Bad user
