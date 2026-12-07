@@ -582,20 +582,34 @@ func (d *DB) AutoMigrate() error {
 	}
 
 	var userVersion int
-	_ = d.QueryRow(`PRAGMA user_version`).Scan(&userVersion)
+	if err := d.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
+		return fmt.Errorf("read user_version: %w", err)
+	}
 	if userVersion >= 3 {
 		return nil
 	}
 
 	for _, stmt := range migrations {
-		_, _ = d.Exec(stmt)
+		if _, err := d.Exec(stmt); err != nil {
+			if strings.HasPrefix(strings.TrimSpace(strings.ToUpper(stmt)), "ALTER TABLE") &&
+				strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+				continue
+			}
+			return fmt.Errorf("migration statement failed: %w", err)
+		}
 	}
 
 	if userVersion < 1 {
-		_ = d.EnsureKnownDataSeeded()
-		_ = d.backfillBannedBotMentions()
+		if err := d.EnsureKnownDataSeeded(); err != nil {
+			return fmt.Errorf("seed known data: %w", err)
+		}
+		if err := d.backfillBannedBotMentions(); err != nil {
+			return fmt.Errorf("backfill banned bot mentions: %w", err)
+		}
 	}
-	_, _ = d.Exec(`PRAGMA user_version = 3`)
+	if _, err := d.Exec(`PRAGMA user_version = 3`); err != nil {
+		return fmt.Errorf("set user_version: %w", err)
+	}
 	return nil
 }
 
@@ -965,11 +979,11 @@ func (d *DB) GetUserByID(userID int64) (*User, error) {
 }
 
 func (d *DB) GetUserByUsername(username string) (*User, error) {
-	username = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(username), "@"))
+	username = strings.TrimLeft(strings.TrimSpace(username), "@ ")
 	if username == "" {
 		return nil, sql.ErrNoRows
 	}
-	u, err := scanUser(d.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE LOWER(TRIM(username, '@ ')) = LOWER(?)`, username))
+	u, err := scanUser(d.readConn().QueryRow(`SELECT `+userSelectCols+` FROM users WHERE username = ? COLLATE NOCASE`, username))
 	if err != nil {
 		return nil, err
 	}
@@ -1573,6 +1587,19 @@ func (d *DB) CreateFlaggedPost(chatID int64, messageID int, userID int64, reason
 			return nil, err
 		}
 	}
+	if userID > 0 {
+		var existingID int64
+		err := d.QueryRow(`
+			SELECT id FROM flagged_posts
+			WHERE user_id = ? AND status = 'pending'
+			LIMIT 1
+		`, userID).Scan(&existingID)
+		if err == nil {
+			return nil, ErrAlreadyFlagged
+		} else if err != sql.ErrNoRows {
+			return nil, err
+		}
+	}
 
 	now := time.Now()
 	res, err := d.Exec(`
@@ -1876,7 +1903,9 @@ func (d *DB) GetStats() (*Stats, error) {
 	if err := d.QueryRow(`SELECT COUNT(*) FROM flagged_posts WHERE status != 'pending'`).Scan(&s.ResolvedFlags); err != nil {
 		return nil, err
 	}
-	_ = d.QueryRow(`SELECT COUNT(*) FROM user_profiles`).Scan(&s.TotalUserProfiles)
+	if err := d.QueryRow(`SELECT COUNT(*) FROM user_profiles`).Scan(&s.TotalUserProfiles); err != nil {
+		return nil, err
+	}
 	return &s, nil
 }
 
@@ -1934,11 +1963,11 @@ func (d *DB) GetUserProfile(userID int64) (*UserProfile, error) {
 
 // GetUserProfileByUsername retrieves the cached UserProfile matching the given username.
 func (d *DB) GetUserProfileByUsername(username string) (*UserProfile, error) {
-	username = strings.TrimPrefix(strings.TrimSpace(username), "@")
+	username = strings.TrimLeft(strings.TrimSpace(username), "@ ")
 	if username == "" {
 		return nil, fmt.Errorf("empty username")
 	}
-	p, err := scanUserProfile(d.QueryRow(`SELECT `+userProfileSelectCols+` FROM user_profiles WHERE LOWER(username) = LOWER(?) ORDER BY updated_at DESC LIMIT 1`, username))
+	p, err := scanUserProfile(d.readConn().QueryRow(`SELECT `+userProfileSelectCols+` FROM user_profiles WHERE username = ? COLLATE NOCASE ORDER BY updated_at DESC LIMIT 1`, username))
 	if err != nil {
 		return nil, err
 	}
@@ -3003,16 +3032,24 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 
 	// 2. Fetch message counts per user
 	msgCounts := make(map[int64]int)
-	if msgRows, err := d.readConn().Query(`SELECT user_id, COUNT(*) FROM messages GROUP BY user_id`); err == nil {
-		for msgRows.Next() {
-			var uid int64
-			var cnt int
-			if err := msgRows.Scan(&uid, &cnt); err == nil {
-				msgCounts[uid] = cnt
-			}
-		}
-		msgRows.Close()
+	msgRows, err := d.readConn().Query(`SELECT user_id, COUNT(*) FROM messages GROUP BY user_id`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query message counts: %w", err)
 	}
+	for msgRows.Next() {
+		var uid int64
+		var cnt int
+		if err := msgRows.Scan(&uid, &cnt); err != nil {
+			msgRows.Close()
+			return nil, nil, fmt.Errorf("scan message count: %w", err)
+		}
+		msgCounts[uid] = cnt
+	}
+	if err := msgRows.Err(); err != nil {
+		msgRows.Close()
+		return nil, nil, fmt.Errorf("iterate message counts: %w", err)
+	}
+	msgRows.Close()
 
 	// 3. Fetch flagged posts for ban resolutions
 	type flagBanInfo struct {
@@ -3021,65 +3058,81 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		resolvedAt *time.Time
 	}
 	flagBans := make(map[int64]flagBanInfo)
-	if fpRows, err := d.readConn().Query(`
+	fpRows, err := d.readConn().Query(`
 		SELECT user_id, reason, status, resolved_by, resolved_at
 		FROM flagged_posts
 		ORDER BY id ASC
-	`); err == nil {
-		for fpRows.Next() {
-			var uid int64
-			var reason, status string
-			var resolvedBy int64
-			var rawResolvedAt any
-			if err := fpRows.Scan(&uid, &reason, &status, &resolvedBy, &rawResolvedAt); err == nil {
-				if status == "banned" {
-					var resAt *time.Time
-					if t := parseTime(rawResolvedAt); !t.IsZero() {
-						resAt = &t
-					}
-					flagBans[uid] = flagBanInfo{
-						reason:     reason,
-						resolvedBy: resolvedBy,
-						resolvedAt: resAt,
-					}
-				}
+	`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query flagged posts: %w", err)
+	}
+	for fpRows.Next() {
+		var uid int64
+		var reason, status string
+		var resolvedBy int64
+		var rawResolvedAt any
+		if err := fpRows.Scan(&uid, &reason, &status, &resolvedBy, &rawResolvedAt); err != nil {
+			fpRows.Close()
+			return nil, nil, fmt.Errorf("scan flagged post: %w", err)
+		}
+		if status == "banned" {
+			var resAt *time.Time
+			if t := parseTime(rawResolvedAt); !t.IsZero() {
+				resAt = &t
+			}
+			flagBans[uid] = flagBanInfo{
+				reason:     reason,
+				resolvedBy: resolvedBy,
+				resolvedAt: resAt,
 			}
 		}
-		fpRows.Close()
 	}
+	if err := fpRows.Err(); err != nil {
+		fpRows.Close()
+		return nil, nil, fmt.Errorf("iterate flagged posts: %w", err)
+	}
+	fpRows.Close()
 
 	// 4. Fetch reputation logs for approvals, shieldy verification, and ban logs
 	approvalCounts := make(map[int64]int)
 	shieldyBonus := make(map[int64]bool)
 	repBanLogs := make(map[int64]RepLog)
 
-	if rlRows, err := d.readConn().Query(`
+	rlRows, err := d.readConn().Query(`
 		SELECT id, user_id, change_amount, reason, by_user_id, created_at
 		FROM reputation_logs
 		ORDER BY id ASC
-	`); err == nil {
-		for rlRows.Next() {
-			var rl RepLog
-			var rawCreatedAt any
-			if err := rlRows.Scan(&rl.ID, &rl.UserID, &rl.ChangeAmount, &rl.Reason, &rl.ByUserID, &rawCreatedAt); err == nil {
-				rl.CreatedAt = parseTime(rawCreatedAt)
-
-				if strings.HasPrefix(rl.Reason, "Approved by moderator") {
-					approvalCounts[rl.UserID]++
-				}
-				if strings.HasPrefix(rl.Reason, "Shieldy verification") {
-					shieldyBonus[rl.UserID] = true
-				}
-				if strings.Contains(rl.Reason, "Banned by moderator") ||
-					strings.Contains(rl.Reason, "Banned by command") ||
-					strings.Contains(rl.Reason, "trigger") ||
-					strings.Contains(rl.Reason, "Detection trigger") {
-					repBanLogs[rl.UserID] = rl
-				}
-			}
-		}
-		rlRows.Close()
+	`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query reputation logs: %w", err)
 	}
+	for rlRows.Next() {
+		var rl RepLog
+		var rawCreatedAt any
+		if err := rlRows.Scan(&rl.ID, &rl.UserID, &rl.ChangeAmount, &rl.Reason, &rl.ByUserID, &rawCreatedAt); err != nil {
+			rlRows.Close()
+			return nil, nil, fmt.Errorf("scan reputation log: %w", err)
+		}
+		rl.CreatedAt = parseTime(rawCreatedAt)
+
+		if strings.HasPrefix(rl.Reason, "Approved by moderator") {
+			approvalCounts[rl.UserID]++
+		}
+		if strings.HasPrefix(rl.Reason, "Shieldy verification") {
+			shieldyBonus[rl.UserID] = true
+		}
+		if strings.Contains(rl.Reason, "Banned by moderator") ||
+			strings.Contains(rl.Reason, "Banned by command") ||
+			strings.Contains(rl.Reason, "trigger") ||
+			strings.Contains(rl.Reason, "Detection trigger") {
+			repBanLogs[rl.UserID] = rl
+		}
+	}
+	if err := rlRows.Err(); err != nil {
+		rlRows.Close()
+		return nil, nil, fmt.Errorf("iterate reputation logs: %w", err)
+	}
+	rlRows.Close()
 
 	// 5. Categorize each user into Good or Bad user
 	for _, u := range allUsers {
@@ -3197,37 +3250,38 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 
 	// Include pre-banned bot usernames awaiting join
 	bannedRecs, err := d.GetBannedUsernames()
-	if err == nil {
-		for _, bRec := range bannedRecs {
-			if bRec.UserID != 0 && userMap[bRec.UserID] != nil {
-				continue
-			}
-			bannedBy := "System / Detector"
-			if bRec.BannedByUserID != 0 {
-				if inviter, ok := userMap[bRec.BannedByUserID]; ok && inviter != nil {
-					bannedBy = inviter.DisplayName()
-				} else {
-					bannedBy = fmt.Sprintf("User %d", bRec.BannedByUserID)
-				}
-			}
-			botItem := UserReportItem{
-				UserID:       bRec.UserID,
-				Username:     bRec.Username,
-				FirstName:    "[Pre-banned Bot]",
-				LastName:     "",
-				Reputation:   0,
-				IsBanned:     true,
-				IsTriggerBan: true,
-				TriggerName:  "new_user_mention",
-				BanType:      "Automated Trigger (Pre-ban)",
-				BanReason:    bRec.Reason,
-				BannedByName: bannedBy,
-				BannedAt:     &bRec.CreatedAt,
-				CreatedAt:    bRec.CreatedAt,
-				UpdatedAt:    bRec.UpdatedAt,
-			}
-			badUsers = append(badUsers, botItem)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get banned usernames: %w", err)
+	}
+	for _, bRec := range bannedRecs {
+		if bRec.UserID != 0 && userMap[bRec.UserID] != nil {
+			continue
 		}
+		bannedBy := "System / Detector"
+		if bRec.BannedByUserID != 0 {
+			if inviter, ok := userMap[bRec.BannedByUserID]; ok && inviter != nil {
+				bannedBy = inviter.DisplayName()
+			} else {
+				bannedBy = fmt.Sprintf("User %d", bRec.BannedByUserID)
+			}
+		}
+		botItem := UserReportItem{
+			UserID:       bRec.UserID,
+			Username:     bRec.Username,
+			FirstName:    "[Pre-banned Bot]",
+			LastName:     "",
+			Reputation:   0,
+			IsBanned:     true,
+			IsTriggerBan: true,
+			TriggerName:  "new_user_mention",
+			BanType:      "Automated Trigger (Pre-ban)",
+			BanReason:    bRec.Reason,
+			BannedByName: bannedBy,
+			BannedAt:     &bRec.CreatedAt,
+			CreatedAt:    bRec.CreatedAt,
+			UpdatedAt:    bRec.UpdatedAt,
+		}
+		badUsers = append(badUsers, botItem)
 	}
 
 	// Sort good users: SuperAdmin first, then BotAdmin, then Reputation DESC, MessageCount DESC, CreatedAt DESC
@@ -3745,7 +3799,7 @@ func containsKeywordMatch(text, kw string) bool {
 func stripSpamSeparators(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Mn, r) {
 			continue
 		}
 		b.WriteRune(r)
@@ -4324,6 +4378,14 @@ func (d *DB) SaveKnownBadUser(u *KnownBadUser) error {
 		msgJSON = []byte("[]")
 	}
 
+	if u.ID == 0 && u.UserID != 0 {
+		var existingID int64
+		err := d.QueryRow(`SELECT id FROM known_bad_data WHERE user_id = ? LIMIT 1`, u.UserID).Scan(&existingID)
+		if err == nil && existingID != 0 {
+			u.ID = existingID
+		}
+	}
+
 	if u.ID != 0 {
 		_, err := d.Exec(`
 			UPDATE known_bad_data SET
@@ -4337,15 +4399,6 @@ func (d *DB) SaveKnownBadUser(u *KnownBadUser) error {
 			u.Bio, u.HasPrivateForwards, u.PersonalChatTitle, u.PersonalChatUsername, u.BusinessIntro,
 			u.PhotoCount, u.HasPhoto, u.Pattern, u.BanReason, string(msgJSON), u.Source, u.UpdatedAt, u.ID)
 		return err
-	}
-
-	if u.UserID != 0 {
-		var existingID int64
-		err := d.QueryRow(`SELECT id FROM known_bad_data WHERE user_id = ? LIMIT 1`, u.UserID).Scan(&existingID)
-		if err == nil && existingID != 0 {
-			u.ID = existingID
-			return d.SaveKnownBadUser(u)
-		}
 	}
 
 	res, err := d.Exec(`

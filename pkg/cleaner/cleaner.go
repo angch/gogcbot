@@ -2,6 +2,8 @@ package cleaner
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -28,6 +30,10 @@ func NewRetentionCleaner(database *db.DB, intervalHours int) *RetentionCleaner {
 }
 
 func (c *RetentionCleaner) RunOnce() (oldPruned int64, userPruned int64, err error) {
+	if c == nil || c.db == nil {
+		return 0, 0, fmt.Errorf("retention cleaner: database is nil")
+	}
+
 	oldPruned, err = c.db.PruneOldMessages(c.retentionDays)
 	if err != nil {
 		return 0, 0, err
@@ -38,11 +44,18 @@ func (c *RetentionCleaner) RunOnce() (oldPruned int64, userPruned int64, err err
 		return oldPruned, 0, err
 	}
 
-	_, _ = c.db.PruneOldShieldyMessages(c.retentionDays)
-	_, _ = c.db.PruneOldUserJoins(c.retentionDays)
-	_, _ = c.db.PruneOldLatencyEvents(c.retentionDays)
+	var errs []error
+	if _, e := c.db.PruneOldShieldyMessages(c.retentionDays); e != nil {
+		errs = append(errs, fmt.Errorf("prune shieldy messages: %w", e))
+	}
+	if _, e := c.db.PruneOldUserJoins(c.retentionDays); e != nil {
+		errs = append(errs, fmt.Errorf("prune user joins: %w", e))
+	}
+	if _, e := c.db.PruneOldLatencyEvents(c.retentionDays); e != nil {
+		errs = append(errs, fmt.Errorf("prune latency events: %w", e))
+	}
 
-	return oldPruned, userPruned, nil
+	return oldPruned, userPruned, errors.Join(errs...)
 }
 
 func (c *RetentionCleaner) Start(ctx context.Context) {

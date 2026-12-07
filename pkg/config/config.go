@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,10 +261,12 @@ func DefaultConfig() Config {
 func setViperDefaultsFromConfig(v *viper.Viper, cfg Config) {
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
+		log.Printf("[Config] Warning: failed to marshal default config: %v", err)
 		return
 	}
 	var m map[string]any
 	if err := yaml.Unmarshal(data, &m); err != nil {
+		log.Printf("[Config] Warning: failed to unmarshal default config map: %v", err)
 		return
 	}
 	setDefaultsMap(v, "", m)
@@ -288,7 +291,9 @@ func applyLegacyAlias(v *viper.Viper, legacyKey, canonicalKey string, target any
 		return
 	}
 	if sub := v.Sub(legacyKey); sub != nil {
-		_ = sub.Unmarshal(target)
+		if err := sub.Unmarshal(target); err != nil {
+			log.Printf("[Config] Warning: failed to apply legacy alias %s -> %s: %v", legacyKey, canonicalKey, err)
+		}
 	}
 }
 
@@ -349,7 +354,7 @@ func SaveConfig(filePath string, cfg *Config) error {
 		}
 	}
 
-	if err := os.WriteFile(filePath, data, 0644); err != nil {
+	if err := os.WriteFile(filePath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 

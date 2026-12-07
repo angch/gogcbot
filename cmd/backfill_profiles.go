@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -54,7 +55,7 @@ var backfillProfilesCmd = &cobra.Command{
 		fmt.Println("\n📊 === Profile Backfill Summary ===")
 		fmt.Printf("Successfully Fetched : %d\n", success)
 		fmt.Printf("Failed / Not Found   : %d\n", failed)
-		if err != nil && err != context.Canceled {
+		if err != nil && !errors.Is(err, context.Canceled) {
 			return err
 		}
 		return nil

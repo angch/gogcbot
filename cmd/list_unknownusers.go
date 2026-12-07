@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/angch/gogcbot/pkg/db"
@@ -35,7 +36,9 @@ Use --ban / -b to automatically ban all users matching the spam filter in the da
 		defer database.Close()
 
 		if len(cfg.AutoFlag.BlockedKeywords) > 0 {
-			_ = database.SyncSpamSnippets(cfg.AutoFlag.BlockedKeywords)
+			if err := database.SyncSpamSnippets(cfg.AutoFlag.BlockedKeywords); err != nil {
+				log.Printf("Warning: failed to sync spam snippets: %v", err)
+			}
 		}
 
 		opts := db.UnknownUserOptions{

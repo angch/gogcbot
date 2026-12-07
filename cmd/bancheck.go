@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -78,7 +79,7 @@ a kick ban. Requests and kick bans are strictly throttled to at most 1 request p
 			fmt.Fprintf(out, "Dry Run Mode             : %t\n", opts.DryRun)
 		}
 
-		if err != nil && err != context.Canceled {
+		if err != nil && !errors.Is(err, context.Canceled) {
 			return err
 		}
 		return nil

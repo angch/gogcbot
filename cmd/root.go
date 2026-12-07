@@ -19,7 +19,7 @@ and uses user reputation scores alongside auto-flagging rules to forward suspici
 
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Println(err)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
