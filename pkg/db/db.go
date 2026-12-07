@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -26,9 +27,24 @@ var (
 	ErrAlreadyFlagged = errors.New("message is already flagged for moderation review")
 )
 
+type badDHashEntry struct {
+	dhash        uint64
+	fileUniqueID string
+	userID       int64
+	sha256       string
+	dhashHex     string
+	label        string
+	status       string
+	auditReason  string
+}
+
 type DB struct {
 	*sql.DB
-	path string
+	readDB         *sql.DB
+	path           string
+	badDHashMu     sync.RWMutex
+	badDHashLoaded bool
+	badDHashCache  []badDHashEntry
 }
 
 type User struct {
@@ -283,7 +299,43 @@ func OpenDB(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("failed to initialize SQLite database schema: %w\n-> Action: Ensure database path '%s' is writable.", err, dbPath)
 	}
 
+	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file::memory:") {
+		roDSN := fmt.Sprintf("%s?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)", dbPath)
+		if roDB, err := sql.Open("sqlite", roDSN); err == nil {
+			roDB.SetMaxOpenConns(4)
+			if err := roDB.Ping(); err == nil {
+				database.readDB = roDB
+			} else {
+				_ = roDB.Close()
+			}
+		}
+	}
+
 	return database, nil
+}
+
+// Close closes both the read-only pool (if initialized) and the primary SQLite connection.
+func (d *DB) Close() error {
+	if d == nil {
+		return nil
+	}
+	var roErr error
+	if d.readDB != nil {
+		roErr = d.readDB.Close()
+	}
+	if d.DB != nil {
+		if err := d.DB.Close(); err != nil {
+			return err
+		}
+	}
+	return roErr
+}
+
+func (d *DB) readConn() *sql.DB {
+	if d.readDB != nil {
+		return d.readDB
+	}
+	return d.DB
 }
 
 // Path returns the SQLite database file path.
@@ -525,11 +577,13 @@ func (d *DB) AutoMigrate() error {
 			created_at DATETIME NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_latency_events_created ON latency_events(created_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE);`,
+		`CREATE INDEX IF NOT EXISTS idx_user_profiles_username_nocase ON user_profiles(username COLLATE NOCASE);`,
 	}
 
 	var userVersion int
 	_ = d.QueryRow(`PRAGMA user_version`).Scan(&userVersion)
-	if userVersion >= 2 {
+	if userVersion >= 3 {
 		return nil
 	}
 
@@ -541,7 +595,7 @@ func (d *DB) AutoMigrate() error {
 		_ = d.EnsureKnownDataSeeded()
 		_ = d.backfillBannedBotMentions()
 	}
-	_, _ = d.Exec(`PRAGMA user_version = 2`)
+	_, _ = d.Exec(`PRAGMA user_version = 3`)
 	return nil
 }
 
@@ -788,6 +842,8 @@ func (d *DB) InitSchema() error {
 		created_at DATETIME NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS idx_latency_events_created ON latency_events(created_at);
+	CREATE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE);
+	CREATE INDEX IF NOT EXISTS idx_user_profiles_username_nocase ON user_profiles(username COLLATE NOCASE);
 	`
 	_, err := d.Exec(schema)
 	if err != nil {
@@ -2911,7 +2967,7 @@ type UserReportOptions struct {
 // GetUserDirectoryReport retrieves and classifies all known users into good and bad users with rich metadata.
 func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []UserReportItem, error) {
 	// 1. Fetch all users
-	rows, err := d.Query(`
+	rows, err := d.readConn().Query(`
 		SELECT user_id, username, first_name, last_name, reputation, warn_count, is_banned, is_admin, created_at, updated_at
 		FROM users
 		ORDER BY reputation DESC, created_at DESC
@@ -2947,7 +3003,7 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 
 	// 2. Fetch message counts per user
 	msgCounts := make(map[int64]int)
-	if msgRows, err := d.Query(`SELECT user_id, COUNT(*) FROM messages GROUP BY user_id`); err == nil {
+	if msgRows, err := d.readConn().Query(`SELECT user_id, COUNT(*) FROM messages GROUP BY user_id`); err == nil {
 		for msgRows.Next() {
 			var uid int64
 			var cnt int
@@ -2965,7 +3021,7 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 		resolvedAt *time.Time
 	}
 	flagBans := make(map[int64]flagBanInfo)
-	if fpRows, err := d.Query(`
+	if fpRows, err := d.readConn().Query(`
 		SELECT user_id, reason, status, resolved_by, resolved_at
 		FROM flagged_posts
 		ORDER BY id ASC
@@ -2997,7 +3053,7 @@ func (d *DB) GetUserDirectoryReport(superAdminID int64) ([]UserReportItem, []Use
 	shieldyBonus := make(map[int64]bool)
 	repBanLogs := make(map[int64]RepLog)
 
-	if rlRows, err := d.Query(`
+	if rlRows, err := d.readConn().Query(`
 		SELECT id, user_id, change_amount, reason, by_user_id, created_at
 		FROM reputation_logs
 		ORDER BY id ASC
@@ -4799,7 +4855,17 @@ func (d *DB) UpsertCachedPhoto(cp *CachedPhoto) error {
 	`, cp.FileUniqueID, cp.UserID, cp.FileID, cp.LocalPath, cp.Format, cp.ByteSize, cp.SHA256, cp.DHash,
 		cp.Width, cp.Height, cp.EdgeDensity, cp.UniformRatio, cp.IsGraphicOrBanner, cp.RiskScore,
 		cp.Label, cp.Status, cp.AuditReason, cp.Error, cp.FetchedAt, cp.PurgedAt)
+	if err == nil {
+		d.invalidateBadDHashCache()
+	}
 	return err
+}
+
+func (d *DB) invalidateBadDHashCache() {
+	d.badDHashMu.Lock()
+	d.badDHashLoaded = false
+	d.badDHashCache = nil
+	d.badDHashMu.Unlock()
 }
 
 // PurgeCachedPhotoByUserID marks any cached_photos rows for userID as purged while
@@ -4827,6 +4893,7 @@ func (d *DB) PurgeCachedPhotoByUserID(userID int64, label, auditReason string) (
 		SET local_path = '', status = 'purged', label = ?, audit_reason = ?, purged_at = ?
 		WHERE user_id = ?
 	`, label, auditReason, now, userID)
+	d.invalidateBadDHashCache()
 	return paths, err
 }
 
@@ -4984,45 +5051,93 @@ func (d *DB) MatchBadPhotoHash(sha256Hex, dhashHex string, maxHamming int) (*Cac
 		return nil, -1, nil
 	}
 
-	rows, err := d.Query(`
+	entries, err := d.getBadDHashEntries()
+	if err != nil {
+		return nil, -1, err
+	}
+
+	var best *CachedPhoto
+	bestDist := maxHamming + 1
+	for _, e := range entries {
+		dist := bits.OnesCount64(targetDHash ^ e.dhash)
+		if dist <= maxHamming && dist < bestDist {
+			best = &CachedPhoto{
+				FileUniqueID: e.fileUniqueID,
+				UserID:       e.userID,
+				SHA256:       e.sha256,
+				DHash:        e.dhashHex,
+				Label:        e.label,
+				Status:       e.status,
+				AuditReason:  e.auditReason,
+			}
+			bestDist = dist
+		}
+	}
+	if best != nil {
+		return best, bestDist, nil
+	}
+	return nil, -1, nil
+}
+
+func (d *DB) getBadDHashEntries() ([]badDHashEntry, error) {
+	d.badDHashMu.RLock()
+	if d.badDHashLoaded {
+		entries := d.badDHashCache
+		d.badDHashMu.RUnlock()
+		return entries, nil
+	}
+	d.badDHashMu.RUnlock()
+
+	d.badDHashMu.Lock()
+	defer d.badDHashMu.Unlock()
+	if d.badDHashLoaded {
+		return d.badDHashCache, nil
+	}
+
+	rows, err := d.readConn().Query(`
 		SELECT file_unique_id, user_id, sha256, dhash, label, status, audit_reason
 		FROM cached_photos
 		WHERE label IN ('banned', 'zero_tolerance')
 		  AND dhash != ''
 	`)
 	if err != nil {
-		return nil, -1, err
+		return nil, err
 	}
 	defer rows.Close()
 
-	var best *CachedPhoto
-	bestDist := maxHamming + 1
+	var entries []badDHashEntry
 	for rows.Next() {
 		var cp CachedPhoto
 		if err := rows.Scan(&cp.FileUniqueID, &cp.UserID, &cp.SHA256, &cp.DHash, &cp.Label, &cp.Status, &cp.AuditReason); err != nil {
 			continue
 		}
-		if sha256Hex != "" && cp.SHA256 != "" && cp.SHA256 == sha256Hex {
-			return &cp, 0, nil
+		if len(cp.DHash) != 16 {
+			continue
 		}
-		if hasTargetDHash && len(cp.DHash) == 16 {
-			if v, err := strconv.ParseUint(cp.DHash, 16, 64); err == nil {
-				if ones := bits.OnesCount64(v); ones < 8 || ones > 56 {
-					continue
-				}
-				dist := bits.OnesCount64(targetDHash ^ v)
-				if dist <= maxHamming && dist < bestDist {
-					cpCopy := cp
-					best = &cpCopy
-					bestDist = dist
-				}
-			}
+		v, err := strconv.ParseUint(cp.DHash, 16, 64)
+		if err != nil {
+			continue
 		}
+		if ones := bits.OnesCount64(v); ones < 8 || ones > 56 {
+			continue
+		}
+		entries = append(entries, badDHashEntry{
+			dhash:        v,
+			fileUniqueID: cp.FileUniqueID,
+			userID:       cp.UserID,
+			sha256:       cp.SHA256,
+			dhashHex:     cp.DHash,
+			label:        cp.Label,
+			status:       cp.Status,
+			auditReason:  cp.AuditReason,
+		})
 	}
-	if best != nil {
-		return best, bestDist, nil
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	return nil, -1, rows.Err()
+	d.badDHashCache = entries
+	d.badDHashLoaded = true
+	return entries, nil
 }
 
 // PurgeBannedCachedPhotos marks all cached photos belonging to banned users as purged
