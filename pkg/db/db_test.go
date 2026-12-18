@@ -31,6 +31,36 @@ func setupTestDB(t *testing.T) (*DB, func()) {
 	return database, cleanup
 }
 
+func TestAutoMigrateJoinMessageDeletionFromV3(t *testing.T) {
+	database, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	if _, err := database.Exec(`ALTER TABLE user_joins DROP COLUMN join_msg_deleted; PRAGMA user_version = 3;`); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	const userID, chatID, messageID = 101, -1001, 201
+	if err := database.LogUserJoinWithMessage(userID, chatID, "", "supergroup", messageID, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`UPDATE user_joins SET join_msg_cleaned = 1 WHERE user_id = ?`, userID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.AutoMigrate(); err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := database.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 5 {
+		t.Fatalf("expected schema version 5, got version=%d err=%v", version, err)
+	}
+	joins, err := database.GetUserJoinMessageCleanups(now, 48*time.Hour, userID)
+	if err != nil || len(joins) != 1 || joins[0].JoinMessageID != messageID {
+		t.Fatalf("expected to recover the previously handled notice, got joins=%v err=%v", joins, err)
+	}
+}
+
 func TestUserOperations(t *testing.T) {
 	database, cleanup := setupTestDB(t)
 	defer cleanup()

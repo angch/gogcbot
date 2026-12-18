@@ -413,6 +413,7 @@ func (b *Bot) BanUserAcrossAllGroups(userID int64, currentChatID ...int64) error
 			}()
 		}
 		banWg.Wait()
+		b.deleteJoinMessagesForBannedUser(targetID)
 	}
 
 	if len(errs) > 0 {
@@ -583,6 +584,11 @@ func (b *Bot) SendTriggerBanAlert(chatID int64, user *db.User, msg *db.Message, 
 	if user == nil {
 		return nil
 	}
+	return b.sendBanAlert(chatID, user, msg, reason, nil)
+}
+
+// An asynchronous rule may have already resolved a pending review.
+func (b *Bot) sendBanAlert(chatID int64, user *db.User, msg *db.Message, reason string, flag *db.FlaggedPost) error {
 	modGroupID := b.cfg.ModerationGroupID
 	if modGroupID == 0 {
 		log.Printf("[Bot] Warning: ModerationGroupID not set. Cannot send trigger ban alert for user %d in chat %d", user.UserID, chatID)
@@ -679,7 +685,9 @@ func (b *Bot) SendTriggerBanAlert(chatID int64, user *db.User, msg *db.Message, 
 
 	// Also log into flagged_posts table as a resolved trigger ban for audit trail in DB
 	if msg != nil {
-		flag, err := b.db.CreateResolvedFlaggedPost(chatID, msg.MessageID, user.UserID, reason, "banned", 0)
+		if flag == nil {
+			flag, err = b.db.CreateResolvedFlaggedPost(chatID, msg.MessageID, user.UserID, reason, "banned", 0)
+		}
 		if err == nil && flag != nil && sentMsg.MessageID != 0 {
 			_ = b.db.UpdateFlagModMessageID(flag.ID, sentMsg.MessageID)
 		}
@@ -748,6 +756,10 @@ func (b *Bot) SendFirstEmptyMessageInfo(chatID int64, msg *db.Message, user *db.
 
 // ExecuteActions executes a set of actions returned by detection triggers against a chat message and user.
 func (b *Bot) ExecuteActions(chatID int64, user *db.User, msg *db.Message, actions []detector.Action) {
+	b.executeActions(chatID, user, msg, actions, false)
+}
+
+func (b *Bot) executeActions(chatID int64, user *db.User, msg *db.Message, actions []detector.Action, joinMessage bool) {
 	if msg == nil || user == nil {
 		return
 	}
@@ -764,6 +776,15 @@ func (b *Bot) ExecuteActions(chatID int64, user *db.User, msg *db.Message, actio
 	for _, act := range actions {
 		switch act.Type {
 		case detector.ActionDeleteMessage:
+			if joinMessage {
+				// The ban path deletes recorded join notices and leaves failures eligible for retry.
+				if !hasBanAction && messageID > 0 {
+					if err := b.deleteJoinMessage(chatID, messageID); err != nil {
+						log.Printf("[Join Cleanup Error] Failed to delete join message %d in chat %d: %v", messageID, chatID, err)
+					}
+				}
+				continue
+			}
 			strikeWg.Add(1)
 			go func(reason string) {
 				defer strikeWg.Done()
@@ -1377,60 +1398,93 @@ func (b *Bot) evaluateRescanCandidate(u db.User, cachedOnly bool, maxJoins int) 
 	return &userCopy, profile, nil, 0, nil
 }
 
-// StartJoinMessageCleanupLoop periodically removes stale join service messages (>6h old)
-// for new users who have not posted in the chat, while keeping join messages for active, unflagged users.
-func (b *Bot) StartJoinMessageCleanupLoop(ctx context.Context) {
-	ticker := time.NewTicker(15 * time.Minute)
-	defer ticker.Stop()
+// Telegram only allows bots to delete messages sent less than 48 hours ago.
+const joinMessageDeleteWindow = 48 * time.Hour
 
-	log.Println("[Join Cleanup] Started background join message cleanup loop (min age: 6h, interval: 15m)")
+func (b *Bot) deleteJoinMessage(chatID int64, messageID int) error {
+	if chatID >= 0 || messageID <= 0 {
+		return nil
+	}
+	_, err := b.Request(tgbotapi.NewDeleteMessage(chatID, messageID))
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "message to delete not found") {
+		return fmt.Errorf("telegram delete error: %w", err)
+	}
+	return b.db.MarkJoinMessageDeleted(chatID, messageID)
+}
 
-	for {
-		select {
-		case <-ctx.Done():
-			log.Println("[Join Cleanup] Stopping background join message cleanup loop...")
-			return
-		case <-ticker.C:
-			if deleted, kept, err := b.RunJoinMessageCleanup(ctx, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
-				log.Printf("[Join Cleanup Error] %v", err)
-			} else if deleted > 0 || kept > 0 {
-				log.Printf("[Join Cleanup] Processed join messages: deleted=%d kept=%d", deleted, kept)
-			}
+func (b *Bot) deleteJoinMessagesForBannedUser(userID int64) {
+	candidates, err := b.db.GetUserJoinMessageCleanups(time.Now(), joinMessageDeleteWindow, userID)
+	if err != nil {
+		log.Printf("[Join Cleanup Error] Failed to query join messages for banned user %d: %v", userID, err)
+		return
+	}
+	for _, c := range candidates {
+		if err := b.deleteJoinMessage(c.ChatID, int(c.JoinMessageID)); err != nil {
+			log.Printf("[Join Cleanup Error] Failed to delete join message %d for banned user %d in chat %d: %v", c.JoinMessageID, userID, c.ChatID, err)
 		}
 	}
 }
 
-// RunJoinMessageCleanup deletes join messages older than 6h where the user did not post
-// (or was flagged/banned), and preserves join messages for users who interacted cleanly.
+// StartJoinMessageCleanupLoop checks for pending join messages at startup and every 15 minutes.
+func (b *Bot) StartJoinMessageCleanupLoop(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+
+	log.Println("[Join Cleanup] Started background join message cleanup loop (interval: 15m)")
+
+	for ctx.Err() == nil {
+		if deleted, kept, err := b.RunJoinMessageCleanup(ctx, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("[Join Cleanup Error] %v", err)
+		} else if deleted > 0 || kept > 0 {
+			log.Printf("[Join Cleanup] Processed join messages: deleted=%d kept=%d", deleted, kept)
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+}
+
+// RunJoinMessageCleanup deletes join messages for banned users immediately and checks other
+// users for inactivity or flagged posts after six hours.
 func (b *Bot) RunJoinMessageCleanup(ctx context.Context, now time.Time) (deleted int, kept int, err error) {
-	candidates, err := b.db.GetPendingJoinMessageCleanups(now, 6*time.Hour, 7*24*time.Hour)
+	candidates, err := b.db.GetPendingJoinMessageCleanups(now, 6*time.Hour, joinMessageDeleteWindow)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to query pending join message cleanups: %w", err)
 	}
 
+	type noticeKey struct{ chatID, messageID int64 }
+	deletedNotices := make(map[noticeKey]struct{})
 	for _, c := range candidates {
-		select {
-		case <-ctx.Done():
-			return deleted, kept, ctx.Err()
-		default:
+		if err := ctx.Err(); err != nil {
+			return deleted, kept, err
 		}
 
-		// Keep join messages for new users who interacted and were not flagged or banned.
-		if c.MsgCount > 0 && c.FlaggedCount == 0 && !c.IsBanned {
-			_ = b.db.MarkJoinMessageCleaned(c.ID)
-			kept++
+		key := noticeKey{c.ChatID, c.JoinMessageID}
+		if _, deleted := deletedNotices[key]; deleted {
 			continue
 		}
 
-		log.Printf("[Join Cleanup] Deleting stale join message %d for user %d in chat %d (msgs=%d, flagged=%d, banned=%t)",
+		if c.HasCleanActivity && c.FlaggedCount == 0 && !c.IsBanned {
+			if err := b.db.MarkJoinMessageCleaned(c.ID); err != nil {
+				log.Printf("[Join Cleanup Error] Failed to mark join message %d as kept in chat %d: %v", c.JoinMessageID, c.ChatID, err)
+			} else {
+				kept++
+			}
+			continue
+		}
+
+		log.Printf("[Join Cleanup] Deleting join message %d for user %d in chat %d (msgs=%d, flagged=%d, banned=%t)",
 			c.JoinMessageID, c.UserID, c.ChatID, c.MsgCount, c.FlaggedCount, c.IsBanned)
-		if delErr := b.DeleteGroupMessage(c.ChatID, int(c.JoinMessageID)); delErr != nil {
-			log.Printf("[Join Cleanup Error] Failed to delete join message %d in chat %d: %v", c.JoinMessageID, c.ChatID, delErr)
+		if err := b.deleteJoinMessage(c.ChatID, int(c.JoinMessageID)); err != nil {
+			log.Printf("[Join Cleanup Error] Failed to delete join message %d in chat %d: %v", c.JoinMessageID, c.ChatID, err)
 		} else {
-			_ = b.db.MarkJoinMessageCleaned(c.ID)
+			deletedNotices[key] = struct{}{}
 			deleted++
 		}
 	}
+
 	return deleted, kept, nil
 }
 

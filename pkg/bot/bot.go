@@ -686,7 +686,7 @@ func (b *Bot) FetchUserProfile(userID int64) (*db.UserProfile, error) {
 		profile.Bio = fullInfo.Bio
 		profile.HasPrivateForwards = fullInfo.HasPrivateForwards
 		profile.RawJSON = rawJSON
-		if fullInfo.IsPremium || fullInfo.EmojiStatusCustomEmojiID != "" || fullInfo.PersonalChat != nil || fullInfo.BusinessIntro != nil {
+		if fullInfo.IsPremium {
 			profile.IsPremium = true
 		}
 
@@ -891,8 +891,12 @@ func (b *Bot) Start(ctx context.Context) error {
 	b.lifecycleCtx = ctx
 	b.mu.Unlock()
 
-	// Start background retention cleaner, sleeper rescan, join cleanup, and photo cache loops.
-	b.bgWg.Add(4)
+	// Start background maintenance and moderation workers.
+	b.bgWg.Add(5)
+	go func() {
+		defer b.bgWg.Done()
+		b.watchJoinDeletes(ctx)
+	}()
 	go func() {
 		defer b.bgWg.Done()
 		b.cleaner.Start(ctx)
@@ -914,7 +918,7 @@ func (b *Bot) Start(ctx context.Context) error {
 	u.Timeout = 60
 	u.AllowedUpdates = []string{"message", "edited_message", "channel_post", "edited_channel_post", "callback_query", "chat_member", "my_chat_member", "chat_join_request"}
 
-	updates := b.api.GetUpdatesChan(u)
+	updates := b.pollUpdates(ctx, u)
 
 	log.Println("[Bot] Started listening for Telegram updates...")
 
@@ -922,7 +926,6 @@ func (b *Bot) Start(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			log.Println("[Bot] Stopping update handler (context done)...")
-			b.api.StopReceivingUpdates()
 			b.bgWg.Wait()
 			return nil
 		case update, ok := <-updates:
@@ -931,7 +934,7 @@ func (b *Bot) Start(ctx context.Context) error {
 				b.bgWg.Wait()
 				return nil
 			}
-			b.handleUpdate(update)
+			b.handleTelegramUpdate(update)
 		}
 	}
 }

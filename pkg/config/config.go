@@ -60,6 +60,8 @@ type ShieldyConfig struct {
 
 // DetectorConfig defines settings for modular detection triggers.
 type DetectorConfig struct {
+	JoinReviewMinID       int64                                    `mapstructure:"join_review_min_id" yaml:"join_review_min_id"`
+	JoinReviewSeconds     int                                      `mapstructure:"join_review_seconds" yaml:"join_review_seconds"`
 	Enabled               bool                                     `mapstructure:"enabled" yaml:"enabled"`
 	NewUserCJK            detector.NewUserCJKTriggerConfig         `mapstructure:"new_user_cjk" yaml:"new_user_cjk"`
 	NewUserChinese        detector.NewUserCJKTriggerConfig         `mapstructure:"new_user_chinese" yaml:"new_user_chinese,omitempty"`

@@ -518,3 +518,18 @@ photo_cache:
 ## 🛡️ License
 
 MIT License
+
+## Optional admin-log review
+
+This worker checks suspected automated verification bypasses in monitored supergroups. Telegram’s [admin log](https://core.telegram.org/method/channels.getAdminLog) supplies the evidence needed to distinguish a member’s action from moderator cleanup. Missing or ambiguous evidence skips enforcement.
+
+A confirmed match permanently bans the account in the affected supergroup, revokes its posts and removes eligible join notices and verification challenges. The bot resolves a pending review or records a new resolved flag. Other groups are unaffected. A resolved review prevents replay.
+
+### Operator setup
+
+1. Upgrade all processes sharing the database before provisioning the policy. Older versions treat every snippet as a general spam filter. Remove private policy entries before rolling back to such a version.
+2. Set positive values for `detector.join_review_min_id` and `detector.join_review_seconds` in private `config.yaml`. Keep `detector.enabled` on. Store the deployment’s exact text entries in SQLite under `spam_snippets.category = 'join_ack'`. This category is isolated from general keyword matching.
+3. In the service environment, set `TG_API_ID`, `TG_API_HASH` and `TG_ADMIN_LOG_SESSION`. The session path must point to an authenticated MTProto user session with administrator access. Keep it outside the repository, restrict file permissions and avoid concurrent use. The bot must be able to ban members and delete messages.
+4. Restart the service to discover supergroups. Check the worker logs for session or permission errors. Review is limited by Telegram’s recent event history and rate limits. Unset `TG_ADMIN_LOG_SESSION` and restart to disable this worker.
+
+Keep production values, examples from real accounts and incident reports out of source, tests and commit messages. Use synthetic fixtures for tests and the private database for real regression data.

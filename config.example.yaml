@@ -34,6 +34,9 @@ reputation:
 
 detector:
   enabled: true
+  # Optional admin-log review. Keep deployment values in private config.
+  join_review_min_id: 0
+  join_review_seconds: 0
   new_user_cjk:
     enabled: true
     min_high_user_id: 1000000000

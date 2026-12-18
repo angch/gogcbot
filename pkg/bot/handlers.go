@@ -24,33 +24,37 @@ var (
 )
 
 func (b *Bot) handleUpdate(update tgbotapi.Update) {
+	b.handleTelegramUpdate(telegramUpdate{Update: update})
+}
+
+func (b *Bot) handleTelegramUpdate(update telegramUpdate) {
 	if update.CallbackQuery != nil {
 		b.handleCallbackQuery(update.CallbackQuery)
 		return
 	}
 
 	if update.Message != nil {
-		b.handleMessage(update.Message)
+		b.handleMessageUsers(update.Message, update.premium)
 		return
 	}
 
 	if update.EditedMessage != nil {
-		b.handleMessage(update.EditedMessage)
+		b.handleMessageUsers(update.EditedMessage, update.premium)
 		return
 	}
 
 	if update.ChannelPost != nil {
-		b.handleMessage(update.ChannelPost)
+		b.handleMessageUsers(update.ChannelPost, update.premium)
 		return
 	}
 
 	if update.EditedChannelPost != nil {
-		b.handleMessage(update.EditedChannelPost)
+		b.handleMessageUsers(update.EditedChannelPost, update.premium)
 		return
 	}
 
 	if update.ChatMember != nil {
-		b.handleChatMemberUpdate(update.ChatMember)
+		b.handleMemberUpdate(update.ChatMember, update.premium)
 		return
 	}
 
@@ -65,12 +69,12 @@ func (b *Bot) handleUpdate(update tgbotapi.Update) {
 	}
 
 	if update.ChatJoinRequest != nil {
-		b.handleChatJoinRequest(update.ChatJoinRequest)
+		b.handleJoinRequest(update.ChatJoinRequest, update.premium[update.ChatJoinRequest.From.ID])
 		return
 	}
 }
 
-func (b *Bot) handleChatJoinRequest(cjr *tgbotapi.ChatJoinRequest) {
+func (b *Bot) handleJoinRequest(cjr *tgbotapi.ChatJoinRequest, premium bool) {
 	if cjr == nil {
 		return
 	}
@@ -87,6 +91,7 @@ func (b *Bot) handleChatJoinRequest(cjr *tgbotapi.ChatJoinRequest) {
 	if err != nil || user == nil {
 		return
 	}
+	b.recordUserMetadata(user, cjr.From.LanguageCode, premium)
 	if user.Reputation >= 100 || user.IsAdmin || (b.superAdminID() != 0 && user.UserID == b.superAdminID()) {
 		return
 	}
@@ -144,6 +149,10 @@ func (b *Bot) handleChatJoinRequest(cjr *tgbotapi.ChatJoinRequest) {
 }
 
 func (b *Bot) handleChatMemberUpdate(cmu *tgbotapi.ChatMemberUpdated) {
+	b.handleMemberUpdate(cmu, nil)
+}
+
+func (b *Bot) handleMemberUpdate(cmu *tgbotapi.ChatMemberUpdated, premium map[int64]bool) {
 	if cmu == nil {
 		return
 	}
@@ -198,19 +207,45 @@ func (b *Bot) handleChatMemberUpdate(cmu *tgbotapi.ChatMemberUpdated) {
 			inviterID = cmu.From.ID
 			_ = b.db.RecordUserInvite(inviterID, cmu.NewChatMember.User.ID, cmu.Chat.ID)
 		}
-		b.handleUserJoined(cmu.Chat.ID, cmu.Chat.Title, cmu.Chat.Type, cmu.NewChatMember.User, nil, inviterID)
+		b.handleUserJoined(cmu.Chat.ID, cmu.Chat.Title, cmu.Chat.Type, cmu.NewChatMember.User, nil, cmu.Date, inviterID, premium[userID])
 	}
 }
 
 func (b *Bot) handleMessage(msg *tgbotapi.Message) {
-	if msg == nil {
+	b.handleMessageUsers(msg, nil)
+}
+
+func (b *Bot) handleMessageUsers(msg *tgbotapi.Message, premium map[int64]bool) {
+	if msg == nil || msg.Chat == nil {
 		return
 	}
-	// Handle channel-identity posts (msg.From == nil) or @Channel_Bot (136817688) with SenderChat.
-	if msg.From == nil || (msg.From.ID == 136817688 && msg.SenderChat != nil) {
+	// Telegram may supply a placeholder sender for posts made as a chat.
+	if len(msg.NewChatMembers) == 0 && (msg.From == nil || msg.SenderChat != nil) {
 		b.handleSenderChatMessage(msg)
 		return
 	}
+	chat := msg.Chat
+	// If message is in a supergroup/group/channel, track the group
+	if chat.IsGroup() || chat.IsSuperGroup() || chat.IsChannel() {
+		_ = b.db.SaveGroup(chat.ID, chat.Title, chat.Type)
+	}
+
+	// Check for joining members in service messages
+	if len(msg.NewChatMembers) > 0 {
+		inviterID := int64(0)
+		if msg.From != nil && msg.SenderChat == nil {
+			inviterID = msg.From.ID
+		}
+		for _, newMember := range msg.NewChatMembers {
+			nm := newMember
+			if inviterID != 0 && inviterID != nm.ID {
+				_ = b.db.RecordUserInvite(inviterID, nm.ID, chat.ID)
+			}
+			b.handleUserJoined(chat.ID, chat.Title, chat.Type, &nm, msg, msg.Date, inviterID, premium[nm.ID])
+		}
+		return
+	}
+
 	receivedAt := time.Now()
 	var tgLagMs int64
 	if msg.Date > 0 {
@@ -219,33 +254,12 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		}
 	}
 
-	chat := msg.Chat
-	// If message is in a supergroup/group/channel, track the group
-	if chat.IsGroup() || chat.IsSuperGroup() || chat.IsChannel() {
-		_ = b.db.SaveGroup(chat.ID, chat.Title, chat.Type)
-	}
-
 	text := extractMessageText(msg)
 
 	// Check if message is a Shieldy captcha challenge message (must originate from a bot)
 	if msg.From != nil && msg.From.IsBot && detector.IsShieldyChallengeText(text) {
 		b.handleShieldyChallengeMessage(msg, text)
 		return
-	}
-
-	// Check for joining members in service messages
-	if len(msg.NewChatMembers) > 0 {
-		inviterID := int64(0)
-		if msg.From != nil {
-			inviterID = msg.From.ID
-		}
-		for _, newMember := range msg.NewChatMembers {
-			nm := newMember
-			if inviterID != 0 && inviterID != nm.ID {
-				_ = b.db.RecordUserInvite(inviterID, nm.ID, chat.ID)
-			}
-			b.handleUserJoined(chat.ID, chat.Title, chat.Type, &nm, msg, inviterID)
-		}
 	}
 
 	// Ignore service messages (user joined, left, pinned message, etc.) from being saved as user chat messages
@@ -271,6 +285,7 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 		return
 	}
 
+	b.recordUserMetadata(user, msg.From.LanguageCode, premium[user.UserID])
 	if msg.From.IsBot {
 		user.IsBot = true
 		_ = b.db.UpdateUserIsBot(user.UserID, true)
@@ -449,11 +464,6 @@ func (b *Bot) handleMessage(msg *tgbotapi.Message) {
 					hasVerified = true
 				}
 			}
-		}
-
-		if msg.From.LanguageCode != "" {
-			_ = b.db.UpdateUserMetadata(user.UserID, msg.From.LanguageCode, false)
-			user.LanguageCode = msg.From.LanguageCode
 		}
 
 		var cachedProf *db.UserProfile
@@ -856,7 +866,7 @@ func isForwardedMessage(msg *tgbotapi.Message) bool {
 
 // handleUserJoined handles a user joining a group, supergroup, or channel.
 // It logs their join event, retrieves their profile and bio, checks against spam bio filters, and bans/kicks them if matched.
-func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser *tgbotapi.User, joinMsg *tgbotapi.Message, inviterUserID ...int64) {
+func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser *tgbotapi.User, joinMsg *tgbotapi.Message, date int, inviterID int64, premium bool) {
 	if tgUser == nil || tgUser.ID == 0 || (b.botUser.ID != 0 && tgUser.ID == b.botUser.ID) {
 		return
 	}
@@ -866,9 +876,11 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 		return
 	}
 	receivedAt := time.Now()
+	joinedAt := receivedAt
 	var tgLagMs int64
-	if joinMsg != nil && joinMsg.Date > 0 {
-		if lag := receivedAt.Sub(joinMsg.Time()).Milliseconds(); lag > 0 {
+	if date > 0 {
+		joinedAt = time.Unix(int64(date), 0)
+		if lag := receivedAt.Sub(joinedAt).Milliseconds(); lag > 0 {
 			tgLagMs = lag
 		}
 	}
@@ -906,16 +918,25 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 		_ = b.db.UpdateUserIsBot(user.UserID, true)
 	}
 
-	// Check if the user who invited this member is already banned
-	var inviterID int64
-	if len(inviterUserID) > 0 {
-		inviterID = inviterUserID[0]
-	}
+	b.recordUserMetadata(user, tgUser.LanguageCode, premium)
 	// Whitelist: users with reputation >= 100, SuperAdmin, or BotAdmin are exempt
 	if user.Reputation >= 100 || (b.superAdminID() != 0 && user.UserID == b.superAdminID()) || user.IsAdmin {
 		log.Printf("[User Joined] User %d (@%s) is exempt/whitelisted (reputation: %d, admin: %v). Skipping join triggers.",
 			user.UserID, user.Username, user.Reputation, user.IsAdmin)
 		return
+	}
+
+	// Record the service message before any ban so a failed deletion can be retried.
+	joinMsgID := int64(0)
+	if joinMsg != nil {
+		joinMsgID = int64(joinMsg.MessageID)
+	}
+	logJoin := b.db.LogUserJoinWithMessage
+	if date > 0 {
+		logJoin = b.db.LogTelegramJoin
+	}
+	if err := logJoin(user.UserID, chatID, groupTitle, chatType, joinMsgID, joinedAt); err != nil {
+		log.Printf("[Bot] Error logging channel/group join for user %d in chat %d: %v", user.UserID, chatID, err)
 	}
 
 	if inviterID != 0 {
@@ -924,7 +945,7 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 			log.Printf("[Bot] User/Bot %d joined chat %d invited by banned user %d (@%s). Enforcing recursive ban...",
 				tgUser.ID, chatID, inviter.UserID, inviter.Username)
 			if joinMsg != nil {
-				_ = b.DeleteGroupMessage(chatID, joinMsg.MessageID)
+				_ = b.deleteJoinMessage(chatID, joinMsg.MessageID)
 			}
 			b.DeleteShieldyMessagesForUser(chatID, user.UserID, user.Username)
 			_ = b.BanUserAcrossAllGroups(user.UserID, chatID)
@@ -937,25 +958,11 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 		return
 	}
 
-	// Log the join event to SQLite (recording join service message ID if present for 6h cleanup)
-	joinMsgID := int64(0)
-	if joinMsg != nil {
-		joinMsgID = int64(joinMsg.MessageID)
-	}
-	if err := b.db.LogUserJoinWithMessage(user.UserID, chatID, groupTitle, chatType, joinMsgID, time.Now()); err != nil {
-		log.Printf("[Bot] Error logging channel/group join for user %d in chat %d: %v", user.UserID, chatID, err)
-	}
-
-	if tgUser.LanguageCode != "" {
-		_ = b.db.UpdateUserMetadata(user.UserID, tgUser.LanguageCode, false)
-		user.LanguageCode = tgUser.LanguageCode
-	}
-
 	// If user is already marked banned in DB, enforce ban in this chat
 	if user.IsBanned {
 		log.Printf("[Bot] User %d joining chat %d is already banned in DB. Enforcing ban...", user.UserID, chatID)
 		if joinMsg != nil {
-			_ = b.DeleteGroupMessage(chatID, joinMsg.MessageID)
+			_ = b.deleteJoinMessage(chatID, joinMsg.MessageID)
 		}
 		b.DeleteShieldyMessagesForUser(chatID, user.UserID, user.Username)
 		_ = b.BanUserAcrossAllGroups(user.UserID, chatID)
@@ -987,14 +994,6 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 			log.Printf("[Bot Trigger] Rule '%s' fired on join for user %d (@%s) in chat %d: %s",
 				res.TriggerID, user.UserID, user.Username, chatID, res.Reason)
 
-			// Delete join service message if present
-			if joinMsg != nil {
-				_ = b.DeleteGroupMessage(chatID, joinMsg.MessageID)
-			}
-
-			// Clean up any Shieldy challenge messages for this banned user on join
-			b.DeleteShieldyMessagesForUser(chatID, user.UserID, user.Username)
-
 			msgID := 0
 			if joinMsg != nil {
 				msgID = joinMsg.MessageID
@@ -1007,7 +1006,7 @@ func (b *Bot) handleUserJoined(chatID int64, groupTitle, chatType string, tgUser
 				CreatedAt: time.Now(),
 			}
 
-			b.ExecuteActions(chatID, user, alertMsg, res.Actions)
+			b.executeActions(chatID, user, alertMsg, res.Actions, joinMsg != nil)
 			actionMs := time.Since(actionStart).Milliseconds()
 			b.recordLatency("join_trigger", res.TriggerID, chatID, user.UserID, true, detectMs, actionMs, time.Since(receivedAt).Milliseconds(), tgLagMs)
 			return
@@ -1362,7 +1361,11 @@ func (b *Bot) checkAndEnforceBanList(chatID int64, tgUser *tgbotapi.User, dbUser
 	}
 
 	if msg != nil {
-		_ = b.DeleteGroupMessage(chatID, msg.MessageID)
+		if len(msg.NewChatMembers) > 0 {
+			_ = b.deleteJoinMessage(chatID, msg.MessageID)
+		} else {
+			_ = b.DeleteGroupMessage(chatID, msg.MessageID)
+		}
 		if msg.ForwardFromMessageID > 0 {
 			var fwdChatID int64
 			if msg.ForwardFromChat != nil {
@@ -1506,4 +1509,17 @@ func extractUTF16EntityText(text string, offset, length int) (string, bool) {
 		return "", false
 	}
 	return string(utf16.Decode(encoded[offset : offset+length])), true
+}
+
+func (b *Bot) recordUserMetadata(user *db.User, language string, premium bool) {
+	if language == "" && !premium {
+		return
+	}
+	if language != "" {
+		user.LanguageCode = language
+	}
+	user.IsPremium = user.IsPremium || premium
+	if err := b.db.UpdateUserMetadata(user.UserID, language, premium); err != nil {
+		log.Printf("[Bot] saving user metadata: %v", err)
+	}
 }

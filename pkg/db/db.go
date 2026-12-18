@@ -178,12 +178,13 @@ type UserJoin struct {
 	JoinedAt       time.Time `json:"joined_at"`
 }
 
-// JoinMessageCleanupCandidate holds a join message pending 6h inactivity cleanup evaluation.
+// JoinMessageCleanupCandidate holds a join message pending moderation cleanup.
 type JoinMessageCleanupCandidate struct {
 	UserJoin
-	MsgCount     int
-	FlaggedCount int
-	IsBanned     bool
+	MsgCount         int
+	FlaggedCount     int
+	IsBanned         bool
+	HasCleanActivity bool
 }
 
 // ShieldyMessage represents a recorded Shieldy captcha challenge message in a chat.
@@ -588,17 +589,19 @@ func (d *DB) AutoMigrate() error {
 	if err := d.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
 		return fmt.Errorf("read user_version: %w", err)
 	}
-	if userVersion >= 3 {
+	if userVersion >= 5 {
 		return nil
 	}
 
-	for _, stmt := range migrations {
-		if _, err := d.Exec(stmt); err != nil {
-			if strings.HasPrefix(strings.TrimSpace(strings.ToUpper(stmt)), "ALTER TABLE") &&
-				strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
-				continue
+	if userVersion < 3 {
+		for _, stmt := range migrations {
+			if _, err := d.Exec(stmt); err != nil {
+				if strings.HasPrefix(strings.TrimSpace(strings.ToUpper(stmt)), "ALTER TABLE") &&
+					strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+					continue
+				}
+				return fmt.Errorf("migration statement failed: %w", err)
 			}
-			return fmt.Errorf("migration statement failed: %w", err)
 		}
 	}
 
@@ -610,7 +613,16 @@ func (d *DB) AutoMigrate() error {
 			return fmt.Errorf("backfill banned bot mentions: %w", err)
 		}
 	}
-	if _, err := d.Exec(`PRAGMA user_version = 3`); err != nil {
+	if userVersion < 4 {
+		if _, err := d.Exec(`ALTER TABLE user_joins ADD COLUMN join_msg_deleted BOOLEAN NOT NULL DEFAULT 0`); err != nil &&
+			!strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+			return fmt.Errorf("add join message deletion status: %w", err)
+		}
+	}
+	if _, err := d.Exec(`ALTER TABLE user_joins ADD COLUMN telegram_join BOOLEAN NOT NULL DEFAULT 0`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+		return fmt.Errorf("add telegram join source: %w", err)
+	}
+	if _, err := d.Exec(`PRAGMA user_version = 5`); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}
 	return nil
@@ -2071,37 +2083,83 @@ func (d *DB) LogUserJoinWithTime(userID int64, chatID int64, chatTitle, chatType
 
 // LogUserJoinWithMessage records a join event along with the Telegram join service message ID.
 func (d *DB) LogUserJoinWithMessage(userID int64, chatID int64, chatTitle, chatType string, joinMsgID int64, joinedAt time.Time) error {
+	return d.logJoin(userID, chatID, chatTitle, chatType, joinMsgID, joinedAt, false)
+}
+
+// LogTelegramJoin distinguishes timestamped Telegram updates from imported
+// membership snapshots, which do not establish when someone actually joined.
+func (d *DB) LogTelegramJoin(userID, chatID int64, chatTitle, chatType string, joinMsgID int64, joinedAt time.Time) error {
+	return d.logJoin(userID, chatID, chatTitle, chatType, joinMsgID, joinedAt, true)
+}
+
+func (d *DB) logJoin(userID, chatID int64, chatTitle, chatType string, joinMsgID int64, joinedAt time.Time, telegramJoin bool) error {
 	if joinedAt.IsZero() {
 		joinedAt = time.Now()
 	}
 	_, err := d.Exec(`
-		INSERT INTO user_joins (user_id, chat_id, chat_title, chat_type, join_message_id, joined_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, userID, chatID, chatTitle, chatType, joinMsgID, joinedAt)
+		INSERT INTO user_joins (user_id, chat_id, chat_title, chat_type, join_message_id, joined_at, telegram_join)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, userID, chatID, chatTitle, chatType, joinMsgID, joinedAt, telegramJoin)
 	return err
 }
 
-// GetPendingJoinMessageCleanups returns uncleaned join message records that are between minAge and maxAge old,
-// annotated with the user's message count and flagged post count in that chat.
+// GetPendingJoinMessageCleanups returns join messages ready for inactivity or ban cleanup.
 func (d *DB) GetPendingJoinMessageCleanups(now time.Time, minAge, maxAge time.Duration) ([]JoinMessageCleanupCandidate, error) {
 	if minAge <= 0 {
 		minAge = 6 * time.Hour
 	}
+	return d.getJoinMessageCleanups(now, minAge, maxAge, 0)
+}
+
+// GetUserJoinMessageCleanups returns the join messages eligible for immediate deletion during a ban.
+func (d *DB) GetUserJoinMessageCleanups(now time.Time, maxAge time.Duration, userID int64) ([]JoinMessageCleanupCandidate, error) {
+	if userID <= 0 {
+		return nil, nil
+	}
+	return d.getJoinMessageCleanups(now, 0, maxAge, userID)
+}
+
+func (d *DB) getJoinMessageCleanups(now time.Time, minAge, maxAge time.Duration, userID int64) ([]JoinMessageCleanupCandidate, error) {
 	if maxAge <= 0 {
 		maxAge = 7 * 24 * time.Hour
 	}
 
-	rows, err := d.Query(`
-		SELECT uj.id, uj.user_id, uj.chat_id, uj.chat_title, uj.chat_type, uj.join_message_id, uj.joined_at,
-		       (SELECT COUNT(*) FROM messages m WHERE m.user_id = uj.user_id AND m.chat_id = uj.chat_id) AS msg_count,
-		       (SELECT COUNT(*) FROM flagged_posts fp WHERE fp.user_id = uj.user_id AND fp.group_chat_id = uj.chat_id) AS flagged_count,
-		       COALESCE(u.is_banned, 0) AS is_banned
-		FROM user_joins uj
-		LEFT JOIN users u ON uj.user_id = u.user_id
-		WHERE uj.join_message_id > 0 AND uj.join_msg_cleaned = 0
-		ORDER BY uj.joined_at ASC
-		LIMIT 2000
-	`)
+	// Stored timestamps can carry different offsets. Use a coarse date cutoff before
+	// computing activity, then check the exact deletion window after parsing each timestamp.
+	oldestDate := now.UTC().Add(-maxAge).AddDate(0, 0, -1).Format(time.DateOnly)
+
+	query := `
+		WITH join_activity AS (
+			SELECT uj.id, uj.user_id, uj.chat_id, uj.chat_title, uj.chat_type, uj.join_message_id, uj.joined_at,
+			       (SELECT COUNT(*) FROM messages m WHERE m.user_id = uj.user_id AND m.chat_id = uj.chat_id AND m.message_id > uj.join_message_id) AS msg_count,
+			       (SELECT COUNT(*) FROM flagged_posts fp WHERE fp.user_id = uj.user_id AND fp.group_chat_id = uj.chat_id
+			          AND fp.group_message_id >= uj.join_message_id AND fp.status <> 'approved') AS flagged_count,
+			       COALESCE(u.is_banned, 0) AS is_banned, uj.join_msg_cleaned
+			FROM user_joins uj
+			LEFT JOIN users u ON uj.user_id = u.user_id
+			WHERE uj.chat_id < 0 AND uj.join_message_id > 0 AND uj.join_msg_deleted = 0 AND uj.joined_at >= ?
+	`
+	args := []any{oldestDate}
+	if userID != 0 {
+		query += ` AND uj.user_id = ?`
+		args = append(args, userID)
+	}
+	query += `
+		), notice_activity AS (
+			SELECT *, MAX(msg_count > 0 AND flagged_count = 0 AND is_banned = 0)
+			          OVER (PARTITION BY chat_id, join_message_id) AS has_clean_activity
+			FROM join_activity
+		)
+		SELECT id, user_id, chat_id, chat_title, chat_type, join_message_id, joined_at,
+		       msg_count, flagged_count, is_banned, has_clean_activity
+		FROM notice_activity
+	`
+	if userID == 0 {
+		query += ` WHERE join_msg_cleaned = 0 OR is_banned = 1`
+	}
+	query += ` ORDER BY is_banned DESC, joined_at ASC, id ASC`
+
+	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2113,7 +2171,7 @@ func (d *DB) GetPendingJoinMessageCleanups(now time.Time, minAge, maxAge time.Du
 		var rawJoined any
 		if err := rows.Scan(
 			&c.ID, &c.UserID, &c.ChatID, &c.ChatTitle, &c.ChatType, &c.JoinMessageID, &rawJoined,
-			&c.MsgCount, &c.FlaggedCount, &c.IsBanned,
+			&c.MsgCount, &c.FlaggedCount, &c.IsBanned, &c.HasCleanActivity,
 		); err != nil {
 			return nil, err
 		}
@@ -2122,17 +2180,29 @@ func (d *DB) GetPendingJoinMessageCleanups(now time.Time, minAge, maxAge time.Du
 			continue
 		}
 		age := now.Sub(c.JoinedAt)
-		if age < minAge || age > maxAge {
+		if age < 0 || age >= maxAge || (!c.IsBanned && age < minAge) {
 			continue
 		}
 		out = append(out, c)
+		if userID == 0 && len(out) == 2000 {
+			break
+		}
 	}
 	return out, rows.Err()
 }
 
-// MarkJoinMessageCleaned marks a user_joins record as having its join message processed/cleaned.
+// MarkJoinMessageCleaned records that the inactivity check chose to keep the join message.
 func (d *DB) MarkJoinMessageCleaned(id int64) error {
 	_, err := d.Exec(`UPDATE user_joins SET join_msg_cleaned = 1 WHERE id = ?`, id)
+	return err
+}
+
+// MarkJoinMessageDeleted records that the service message is gone for every member listed in it.
+func (d *DB) MarkJoinMessageDeleted(chatID int64, messageID int) error {
+	_, err := d.Exec(`
+		UPDATE user_joins SET join_msg_cleaned = 1, join_msg_deleted = 1
+		WHERE chat_id = ? AND join_message_id = ?
+	`, chatID, messageID)
 	return err
 }
 
@@ -2171,9 +2241,11 @@ func (d *DB) GetUserJoins(userID int64, limit int) ([]UserJoin, error) {
 	var joins []UserJoin
 	for rows.Next() {
 		var uj UserJoin
-		if err := rows.Scan(&uj.ID, &uj.UserID, &uj.ChatID, &uj.ChatTitle, &uj.ChatType, &uj.JoinedAt); err != nil {
+		var rawJoined any
+		if err := rows.Scan(&uj.ID, &uj.UserID, &uj.ChatID, &uj.ChatTitle, &uj.ChatType, &rawJoined); err != nil {
 			return nil, err
 		}
+		uj.JoinedAt = parseTime(rawJoined)
 		joins = append(joins, uj)
 	}
 	return joins, rows.Err()
@@ -2213,9 +2285,11 @@ func (d *DB) GetRecentChatJoins(chatID int64, since time.Duration) ([]UserJoin, 
 	var joins []UserJoin
 	for rows.Next() {
 		var uj UserJoin
-		if err := rows.Scan(&uj.ID, &uj.UserID, &uj.ChatID, &uj.ChatTitle, &uj.ChatType, &uj.JoinedAt); err != nil {
+		var rawJoined any
+		if err := rows.Scan(&uj.ID, &uj.UserID, &uj.ChatID, &uj.ChatTitle, &uj.ChatType, &rawJoined); err != nil {
 			return nil, err
 		}
+		uj.JoinedAt = parseTime(rawJoined)
 		joins = append(joins, uj)
 	}
 	return joins, nil
@@ -3581,7 +3655,7 @@ func parseTimeString(s string) time.Time {
 		time.RFC3339,
 		"2006-01-02 15:04:05.999999999 -0700 MST",
 		"2006-01-02 15:04:05.999999999 -0700 -0700",
-		"2006-01-02 15:04:05.999999999 +0800 +08",
+		"2006-01-02 15:04:05.999999999 -0700 -07",
 		"2006-01-02 15:04:05.999999999",
 		"2006-01-02 15:04:05 -0700 MST",
 		"2006-01-02 15:04:05 -0700 -0700",
@@ -4189,7 +4263,10 @@ func (d *DB) GetAllSpamSnippets() ([]SpamSnippet, error) {
 	return snippets, nil
 }
 
-// GetSpamSnippetStrings returns a slice of all snippet strings in the database.
+// JoinReviewCategory entries are private to the admin-log worker.
+const JoinReviewCategory = "join_ack"
+
+// GetSpamSnippetStrings returns general-purpose spam strings.
 func (d *DB) GetSpamSnippetStrings() ([]string, error) {
 	snippets, err := d.GetAllSpamSnippets()
 	if err != nil {
@@ -4197,7 +4274,7 @@ func (d *DB) GetSpamSnippetStrings() ([]string, error) {
 	}
 	var res []string
 	for _, s := range snippets {
-		if strings.TrimSpace(s.Snippet) != "" {
+		if s.Category != JoinReviewCategory && strings.TrimSpace(s.Snippet) != "" {
 			res = append(res, s.Snippet)
 		}
 	}
