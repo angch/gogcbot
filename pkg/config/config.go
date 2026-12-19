@@ -58,8 +58,15 @@ type ShieldyConfig struct {
 	RecheckDelayMinutes int  `mapstructure:"recheck_delay_minutes" yaml:"recheck_delay_minutes"`
 }
 
+// ProxyHiringConfig enables message-burst review and sets the minimum ID for a kick-ban.
+type ProxyHiringConfig struct {
+	Enabled         bool  `mapstructure:"enabled" yaml:"enabled"`
+	MinRecentUserID int64 `mapstructure:"min_recent_user_id" yaml:"min_recent_user_id"`
+}
+
 // DetectorConfig defines settings for modular detection triggers.
 type DetectorConfig struct {
+	ProxyHiring           ProxyHiringConfig                        `mapstructure:"proxy_hiring" yaml:"proxy_hiring"`
 	JoinReviewMinID       int64                                    `mapstructure:"join_review_min_id" yaml:"join_review_min_id"`
 	JoinReviewSeconds     int                                      `mapstructure:"join_review_seconds" yaml:"join_review_seconds"`
 	Enabled               bool                                     `mapstructure:"enabled" yaml:"enabled"`

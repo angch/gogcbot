@@ -8,6 +8,7 @@ import (
 
 // Detector manages a collection of registered triggers and runs them against message context.
 type Detector struct {
+	proxyHiring      *ProxyHiringMatcher
 	triggers         []Trigger
 	fallbackTriggers []Trigger
 	mu               sync.RWMutex
@@ -24,6 +25,19 @@ func NewDetector(triggers ...Trigger) *Detector {
 		}
 	}
 	return d
+}
+
+// SetProxyHiringMatcher configures the separately evaluated message-burst rule.
+func (d *Detector) SetProxyHiringMatcher(matcher *ProxyHiringMatcher) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.proxyHiring = matcher
+}
+
+func (d *Detector) ProxyHiringMatcher() *ProxyHiringMatcher {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.proxyHiring
 }
 
 // RegisterTrigger registers a new Trigger into the detector pipeline.

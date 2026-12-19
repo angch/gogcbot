@@ -4266,6 +4266,9 @@ func (d *DB) GetAllSpamSnippets() ([]SpamSnippet, error) {
 // JoinReviewCategory entries are private to the admin-log worker.
 const JoinReviewCategory = "join_ack"
 
+// ProxyHiringSnippetPrefix reserves snippet categories for the proxy-hiring matcher.
+const ProxyHiringSnippetPrefix = "proxy_hiring_"
+
 // GetSpamSnippetStrings returns general-purpose spam strings.
 func (d *DB) GetSpamSnippetStrings() ([]string, error) {
 	snippets, err := d.GetAllSpamSnippets()
@@ -4274,7 +4277,7 @@ func (d *DB) GetSpamSnippetStrings() ([]string, error) {
 	}
 	var res []string
 	for _, s := range snippets {
-		if s.Category != JoinReviewCategory && strings.TrimSpace(s.Snippet) != "" {
+		if s.Category != JoinReviewCategory && !strings.HasPrefix(s.Category, ProxyHiringSnippetPrefix) && strings.TrimSpace(s.Snippet) != "" {
 			res = append(res, s.Snippet)
 		}
 	}

@@ -128,3 +128,13 @@ In [pkg/bot/bot.go](file:///home/angch/project/gogcbot/pkg/bot/bot.go#L851-L925)
 3. **Confusion Matrix & Fuzz/Synthetic Verification (`pkg/detector`)**:
    - `./gogcbot validate-rules` computes and prints unique-profile Confusion Matrix metrics (`TP`, `FN`, `FP`, `TN`, `Precision`, `Recall`, `F1`, `FPR`) plus per-trigger TP/FP counts.
    - Native Go fuzz targets (`FuzzStatisticalProfile_ThinEvidence`, `FuzzAllTriggers_BenignThinProfiles`) and a 100-case synthetic adversarial/benign evaluation suite (`TestSyntheticEvaluation_100Cases`) verify thin-evidence safety and evasion resistance.
+
+### Proxy-hiring moderation
+
+The optional `detector.proxy_hiring` rule looks for recruitment, an identity or role substitution, and corroborating terms. Related posts by the same sender in one monitored group may supply the signals. Forwarded offers can reach review. Quoted reports and approved evidence do not trigger enforcement.
+
+An automatic kick-ban is scoped to the group where the offer appeared. It requires a recent first sighting and join, complete available posting history with no other posts, an account ID above the operator's configured cutoff, and a fresh Telegram membership check. The ID cutoff is a cohort heuristic. Missing history, an inconclusive membership check, or a rejected ban request leaves the offer for review.
+
+Enable review with `detector.proxy_hiring.enabled`. Set `detector.proxy_hiring.min_recent_user_id` to a positive cutoff to allow eligible kick-bans. The dedicated SQLite snippet categories are excluded from general keyword matching. Validate private rule data on a database snapshot and review any extra matches before updating it. Repository tests use synthetic offers and cover negative cases, evidence split across messages, and kick-ban eligibility.
+
+The initial offline replay found one complete offer in retained history, corresponding to a previously moderated case. Its copied review was classified separately. No known-good message samples matched. The replay covers the observed corpus. Accuracy on future posts remains unmeasured.

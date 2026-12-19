@@ -1040,6 +1040,18 @@ func BuildDetector(cfg *config.Config, database *db.DB) *detector.Detector {
 		return det
 	}
 
+	if cfg.Detector.ProxyHiring.Enabled && database != nil {
+		snippets, err := database.GetAllSpamSnippets()
+		if err != nil {
+			log.Printf("[Proxy Hiring] Could not load signal data: %v", err)
+		} else if matcher := detector.NewProxyHiringMatcher(snippets); matcher.Ready() {
+			det.SetProxyHiringMatcher(matcher)
+			log.Println("[Proxy Hiring] Loaded structured signal data")
+		} else {
+			log.Println("[Proxy Hiring] Signal data is incomplete")
+		}
+	}
+
 	if cfg.Detector.NewUserCJK.Enabled {
 		det.RegisterTrigger(detector.NewNewUserCJKTrigger(cfg.Detector.NewUserCJK))
 	}

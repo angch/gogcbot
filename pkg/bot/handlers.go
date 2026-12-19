@@ -419,8 +419,9 @@ func (b *Bot) handleMessageUsers(msg *tgbotapi.Message, premium map[int64]bool) 
 		ForwardFromUserID: fwdUserID,
 		ForwardSenderName: fwdSenderName,
 	}
-	if err := b.db.SaveMessage(dbMsg); err != nil {
-		log.Printf("[Bot] Error saving message: %v", err)
+	saveErr := b.db.SaveMessage(dbMsg)
+	if saveErr != nil {
+		log.Printf("[Bot] Error saving message: %v", saveErr)
 	}
 
 	// Mirror private messages directly to moderation channel unless sent by a known bot admin
@@ -581,6 +582,12 @@ func (b *Bot) handleMessageUsers(msg *tgbotapi.Message, premium map[int64]bool) 
 					return
 				}
 			}
+		}
+
+		if (chat.IsGroup() || chat.IsSuperGroup()) && chat.ID != b.moderationGroupID() &&
+			saveErr == nil && msg.SenderChat == nil && !isSuperAdmin && !isGroupAdmin && !isBotAdmin && user.Reputation < 100 &&
+			b.handleProxyHiring(user, dbMsg, msg.EditDate == 0) {
+			return
 		}
 
 		// First message seen from user in monitored channel/group and message is empty:
