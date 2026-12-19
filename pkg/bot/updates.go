@@ -9,16 +9,25 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
-// The pinned Bot API library predates User.is_premium. Decode the relevant
-// users alongside the library's update without guessing from ChatFullInfo.
+// Decode fields added after the pinned Bot API library alongside its update.
 type updateUser struct {
 	ID      int64 `json:"id"`
 	Premium bool  `json:"is_premium"`
 }
-type messageUsers struct {
-	From    updateUser   `json:"from"`
-	Members []updateUser `json:"new_chat_members"`
+type updateMessageExtras struct {
+	From          updateUser   `json:"from"`
+	Members       []updateUser `json:"new_chat_members"`
+	ForwardOrigin *struct {
+		Date int `json:"date"`
+	} `json:"forward_origin"`
 }
+
+func (extra updateMessageExtras) applyForwardDate(message *tgbotapi.Message) {
+	if message != nil && extra.ForwardOrigin != nil && message.ForwardDate == 0 {
+		message.ForwardDate = extra.ForwardOrigin.Date
+	}
+}
+
 type telegramUpdate struct {
 	tgbotapi.Update
 	premium map[int64]bool
@@ -29,9 +38,11 @@ func (u *telegramUpdate) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	var extra struct {
-		Message messageUsers `json:"message"`
-		Edited  messageUsers `json:"edited_message"`
-		Member  struct {
+		Message       updateMessageExtras `json:"message"`
+		Edited        updateMessageExtras `json:"edited_message"`
+		Channel       updateMessageExtras `json:"channel_post"`
+		EditedChannel updateMessageExtras `json:"edited_channel_post"`
+		Member        struct {
 			New struct {
 				User updateUser `json:"user"`
 			} `json:"new_chat_member"`
@@ -43,6 +54,10 @@ func (u *telegramUpdate) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &extra); err != nil {
 		return err
 	}
+	extra.Message.applyForwardDate(u.Message)
+	extra.Edited.applyForwardDate(u.EditedMessage)
+	extra.Channel.applyForwardDate(u.ChannelPost)
+	extra.EditedChannel.applyForwardDate(u.EditedChannelPost)
 	for _, user := range append(extra.Message.Members, extra.Message.From, extra.Edited.From, extra.Member.New.User, extra.Join.From) {
 		if user.Premium && user.ID != 0 {
 			if u.premium == nil {

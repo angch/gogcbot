@@ -101,8 +101,8 @@ func (m *ProxyHiringMatcher) EvaluateBurst(current db.Message, history []db.Mess
 		messages = append(messages, proxyHiringMessage{id: post.MessageID, text: post.Text})
 	}
 	authored, reported := m.findHits(messages)
-	result.Evidence = evaluateProxyHiringHits(authored)
-	result.Evidence.ReportedOffer = evaluateProxyHiringHits(reported).Matched()
+	result.Evidence = evaluateHiringHits(authored, current.MessageID)
+	result.Evidence.ReportedOffer = evaluateHiringHits(reported, current.MessageID).Matched()
 	for _, post := range posts {
 		if !slices.Contains(result.Evidence.messageIDs, post.MessageID) {
 			result.otherPosts = true

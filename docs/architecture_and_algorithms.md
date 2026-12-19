@@ -133,6 +133,14 @@ In [pkg/bot/bot.go](file:///home/angch/project/gogcbot/pkg/bot/bot.go#L851-L925)
 
 The optional `detector.proxy_hiring` rule looks for recruitment, an identity or role substitution, and corroborating terms. Related posts by the same sender in one monitored group may supply the signals. Forwarded offers can reach review. Quoted reports and approved evidence do not trigger enforcement.
 
+#### Remote hiring bait
+
+The same moderation workflow checks each post for a remote-work pitch with a low barrier to entry, at least two named regions listed near worldwide eligibility, and an offer of up to four hours per day for at least $500 per month. Recognized employer or role details, contact information, and Telegram link entities suppress the match. The rule considers one post at a time, including media captions. Forwarded and edited posts and Telegram blockquotes can reach moderator review. Text explicitly framed as a report is excluded from enforcement.
+
+Keep the wording in the deployment’s `spam_snippets` table. The rule requires entries under `proxy_hiring_remote_pitch`, `proxy_hiring_remote_entry`, `proxy_hiring_remote_region`, and `proxy_hiring_remote_worldwide`. Populate `proxy_hiring_remote_details` with phrases that identify concrete job details. The service loads these categories at startup. Reload the user service after changes with `systemctl --user reload gogcbot`.
+
+A read-only replay of the initial rules found zero matches among 165 retained posts from December 12–19, 2026, and zero among 60 known-good samples. The supplied example matched. The replay checks text and stored attribution. The live workflow also checks Telegram entities, membership, and posting history. `validate-rules` covers the registered profile and message triggers. The hiring matcher runs separately and has its own detector and moderation tests.
+
 An automatic kick-ban is scoped to the group where the offer appeared. It requires a recent first sighting and join, complete available posting history with no other posts, an account ID above the operator's configured cutoff, and a fresh Telegram membership check. The ID cutoff is a cohort heuristic. Missing history, an inconclusive membership check, or a rejected ban request leaves the offer for review.
 
 Enable review with `detector.proxy_hiring.enabled`. Set `detector.proxy_hiring.min_recent_user_id` to a positive cutoff to allow eligible kick-bans. The dedicated SQLite snippet categories are excluded from general keyword matching. Validate private rule data on a database snapshot and review any extra matches before updating it. Repository tests use synthetic offers and cover negative cases, evidence split across messages, and kick-ban eligibility.

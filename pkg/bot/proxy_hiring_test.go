@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -19,6 +20,9 @@ func TestProxyHiringLiveModeration(t *testing.T) {
 		rejectBan  bool
 		olderPost  bool
 		approved   bool
+		remote     bool
+		quote      bool
+		forward    bool
 		wantStatus string
 	}{
 		{name: "eligible poster", member: "member", wantStatus: "banned"},
@@ -26,6 +30,9 @@ func TestProxyHiringLiveModeration(t *testing.T) {
 		{name: "role unavailable", wantStatus: "pending"},
 		{name: "Telegram rejection", member: "member", rejectBan: true, wantStatus: "pending"},
 		{name: "prior approval", member: "member", approved: true, wantStatus: "approved"},
+		{name: "remote bait eligible poster", member: "member", remote: true, wantStatus: "banned"},
+		{name: "remote bait with quote entity", member: "member", remote: true, quote: true, wantStatus: "pending"},
+		{name: "remote bait with forward origin", member: "member", remote: true, forward: true, wantStatus: "pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, cleanup := setupTestBot(t)
@@ -36,13 +43,29 @@ func TestProxyHiringLiveModeration(t *testing.T) {
 			}
 			b.cfg.AutoFlag.Enabled = false
 			b.cfg.ModerationGroupID = -1002
-			for _, snippet := range []db.SpamSnippet{
+			snippets := []db.SpamSnippet{
 				{Category: detector.ProxyHiringRecruitmentCategory, Snippet: "looking for painters"},
 				{Category: detector.ProxyHiringCandidateStepCategory, Snippet: "you attend the screening"},
 				{Category: detector.ProxyHiringCandidateIdentityCategory, Snippet: "the client sees your name as the painter"},
 				{Category: detector.ProxyHiringProxyWorkCategory, Snippet: "our studio completes the work assigned to you"},
 				{Category: detector.ProxyHiringCompensationCategory, Snippet: "divide the painting commission"},
-			} {
+			}
+			text := "Looking for painters. You attend the screening. " +
+				"The client sees your name as the painter. Our studio completes the work assigned to you. " +
+				"We divide the painting commission."
+			if tc.remote {
+				snippets = []db.SpamSnippet{
+					{Category: detector.RemoteHiringPitchCategory, Snippet: "virtual gardening helpers"},
+					{Category: detector.RemoteHiringEntryCategory, Snippet: "first time gardeners qualify"},
+					{Category: detector.RemoteHiringRegionCategory, Snippet: "atlantis"},
+					{Category: detector.RemoteHiringRegionCategory, Snippet: "avalon"},
+					{Category: detector.RemoteHiringWorldwideCategory, Snippet: "every other territory"},
+				}
+				text = "Virtual gardening helpers. First-time gardeners qualify.\n\n" +
+					"Open to Atlantis, Avalon, and every other territory.\n\n" +
+					"Work 2–3 hours daily for $750 per month."
+			}
+			for _, snippet := range snippets {
 				if err := b.db.AddSpamSnippet(snippet.Snippet, snippet.Category); err != nil {
 					t.Fatal(err)
 				}
@@ -85,14 +108,37 @@ func TestProxyHiringLiveModeration(t *testing.T) {
 				}
 				return &tgbotapi.APIResponse{Ok: true}, nil
 			})
-			b.handleMessage(&tgbotapi.Message{
+			message := &tgbotapi.Message{
 				MessageID: messageID, Date: int(now.Unix()),
 				Chat: &tgbotapi.Chat{ID: chatID, Type: "supergroup"},
 				From: &tgbotapi.User{ID: userID},
-				Text: "Looking for painters. You attend the screening. " +
-					"The client sees your name as the painter. Our studio completes the work assigned to you. " +
-					"We divide the painting commission.",
-			})
+				Text: text,
+			}
+			if tc.quote {
+				message.Entities = []tgbotapi.MessageEntity{{Type: "blockquote", Length: len(text)}}
+			}
+			if tc.forward {
+				type forwardedMessage struct {
+					*tgbotapi.Message
+					ForwardOrigin map[string]any `json:"forward_origin"`
+				}
+				payload, err := json.Marshal(map[string]forwardedMessage{"message": {
+					Message: message,
+					ForwardOrigin: map[string]any{
+						"date": now.Add(-time.Hour).Unix(), "type": "hidden_user", "sender_user_name": "Workshop Organizer",
+					},
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var update telegramUpdate
+				if err := json.Unmarshal(payload, &update); err != nil {
+					t.Fatal(err)
+				}
+				b.handleTelegramUpdate(update)
+			} else {
+				b.handleMessage(message)
+			}
 			flag, err := b.db.GetLatestFlaggedPost(chatID, messageID)
 			if err != nil || flag == nil || flag.Status != tc.wantStatus {
 				t.Fatalf("expected %s, got flag=%+v err=%v", tc.wantStatus, flag, err)

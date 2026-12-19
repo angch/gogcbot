@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -586,7 +587,7 @@ func (b *Bot) handleMessageUsers(msg *tgbotapi.Message, premium map[int64]bool) 
 
 		if (chat.IsGroup() || chat.IsSuperGroup()) && chat.ID != b.moderationGroupID() &&
 			saveErr == nil && msg.SenderChat == nil && !isSuperAdmin && !isGroupAdmin && !isBotAdmin && user.Reputation < 100 &&
-			b.handleProxyHiring(user, dbMsg, msg.EditDate == 0) {
+			b.handleProxyHiring(user, dbMsg, msg.EditDate == 0 && !containsBlockquote(msg)) {
 			return
 		}
 
@@ -736,6 +737,13 @@ func (b *Bot) checkAutoFlagRules(msg *tgbotapi.Message, dbMsg *db.Message, user 
 	return false
 }
 
+func containsBlockquote(msg *tgbotapi.Message) bool {
+	isQuote := func(e tgbotapi.MessageEntity) bool {
+		return e.Type == "blockquote" || e.Type == "expandable_blockquote"
+	}
+	return slices.ContainsFunc(msg.Entities, isQuote) || slices.ContainsFunc(msg.CaptionEntities, isQuote)
+}
+
 func containsLinks(msg *tgbotapi.Message) bool {
 	if msg == nil {
 		return false
@@ -868,7 +876,7 @@ func isForwardedMessage(msg *tgbotapi.Message) bool {
 	if msg == nil {
 		return false
 	}
-	return msg.ForwardFrom != nil || msg.ForwardFromChat != nil || msg.ForwardSenderName != "" || msg.ForwardDate != 0 || msg.ForwardFromMessageID != 0
+	return msg.IsAutomaticForward || msg.ForwardFrom != nil || msg.ForwardFromChat != nil || msg.ForwardSenderName != "" || msg.ForwardDate != 0 || msg.ForwardFromMessageID != 0
 }
 
 // handleUserJoined handles a user joining a group, supergroup, or channel.

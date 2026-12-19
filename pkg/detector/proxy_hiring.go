@@ -35,6 +35,8 @@ type ProxyHiringEvidence struct {
 	// ReportedOffer surfaces a complete pattern in quoted or report-labeled text
 	// without attributing it to the author.
 	ReportedOffer bool
+	// RemoteHiringBait identifies an offer matched by the remote hiring pattern.
+	RemoteHiringBait bool
 
 	candidateSubstitution bool
 	matched               bool
@@ -49,7 +51,8 @@ func (e ProxyHiringEvidence) Matched() bool { return e.matched }
 
 // ProxyHiringMatcher evaluates offer wording without taking moderation actions.
 type ProxyHiringMatcher struct {
-	phrases []proxyHiringPhrase
+	phrases     []proxyHiringPhrase
+	remoteReady bool
 }
 
 type proxyHiringPhrase struct {
@@ -77,7 +80,9 @@ func NewProxyHiringMatcher(snippets []db.SpamSnippet) *ProxyHiringMatcher {
 		switch snippet.Category {
 		case ProxyHiringRecruitmentCategory, ProxyHiringCandidateStepCategory, ProxyHiringCandidateIdentityCategory,
 			ProxyHiringProxyWorkCategory, ProxyHiringVerificationCategory, ProxyHiringCompensationCategory,
-			ProxyHiringDisclosureCategory, ProxyHiringReportIntroCategory, ProxyHiringReportEnvelopeCategory:
+			ProxyHiringDisclosureCategory, ProxyHiringReportIntroCategory, ProxyHiringReportEnvelopeCategory,
+			RemoteHiringPitchCategory, RemoteHiringEntryCategory, RemoteHiringRegionCategory,
+			RemoteHiringWorldwideCategory, RemoteHiringDetailsCategory:
 			phrase := proxyHiringPhrase{category: snippet.Category, label: strings.TrimSpace(snippet.Snippet)}
 			for _, fragment := range strings.Split(phrase.label, "...") {
 				words := proxyHiringWords(normalizeProxyHiringText(fragment))
@@ -92,26 +97,48 @@ func NewProxyHiringMatcher(snippets []db.SpamSnippet) *ProxyHiringMatcher {
 			}
 		}
 	}
+	configured := m.configuredCategories()
+	m.remoteReady = configured[RemoteHiringPitchCategory] && configured[RemoteHiringEntryCategory] &&
+		configured[RemoteHiringRegionCategory] && configured[RemoteHiringWorldwideCategory]
 	return m
 }
 
-// Ready reports whether the configured data can provide all three signals.
-func (m *ProxyHiringMatcher) Ready() bool {
+func (m *ProxyHiringMatcher) configuredCategories() map[string]bool {
 	configured := make(map[string]bool)
 	for _, phrase := range m.phrases {
 		configured[phrase.category] = true
 	}
-	return configured[ProxyHiringRecruitmentCategory] && configured[ProxyHiringCandidateStepCategory] &&
+	return configured
+}
+
+// Ready reports whether at least one hiring pattern has all required categories.
+func (m *ProxyHiringMatcher) Ready() bool {
+	configured := m.configuredCategories()
+	return m.remoteReady || (configured[ProxyHiringRecruitmentCategory] && configured[ProxyHiringCandidateStepCategory] &&
 		configured[ProxyHiringCandidateIdentityCategory] && configured[ProxyHiringProxyWorkCategory] &&
-		(configured[ProxyHiringVerificationCategory] || configured[ProxyHiringCompensationCategory])
+		(configured[ProxyHiringVerificationCategory] || configured[ProxyHiringCompensationCategory]))
 }
 
 // Evaluate scores the text of a forwarded post and records its attribution separately.
 func (m *ProxyHiringMatcher) Evaluate(text string, forwarded bool) ProxyHiringEvidence {
 	authored, reported := m.findHits([]proxyHiringMessage{{text: text}})
-	evidence := evaluateProxyHiringHits(authored)
+	evidence := evaluateHiringHits(authored, 0)
 	evidence.Forwarded = forwarded
-	evidence.ReportedOffer = evaluateProxyHiringHits(reported).Matched()
+	evidence.ReportedOffer = evaluateHiringHits(reported, 0).Matched()
+	return evidence
+}
+
+func evaluateHiringHits(hits map[string][]proxyHiringHit, messageID int) ProxyHiringEvidence {
+	evidence := evaluateProxyHiringHits(hits)
+	if evidence.Matched() && (messageID == 0 || slices.Contains(evidence.messageIDs, messageID)) {
+		return evidence
+	}
+	if matchesRemoteHiring(hits, messageID) {
+		evidence.matched = true
+		evidence.RemoteHiringBait = true
+		evidence.messageIDs = nil
+		evidence.addMatchingMessages(proxyHiringHit{messageID: messageID})
+	}
 	return evidence
 }
 
@@ -166,7 +193,9 @@ func (m *ProxyHiringMatcher) findHits(messages []proxyHiringMessage) (authored, 
 	paragraph, wordOffset := 0, 0
 	for _, message := range messages {
 		text := normalizeProxyHiringText(message.text)
-		reportEnvelope := m.hasLeadIn(ProxyHiringReportEnvelopeCategory, proxyHiringWords(text))
+		messageWords := proxyHiringWords(text)
+		reportEnvelope := m.hasLeadIn(ProxyHiringReportEnvelopeCategory, messageWords)
+		remoteReport := m.remoteReady && m.hasLeadIn(ProxyHiringReportIntroCategory, messageWords)
 		for _, block := range proxyHiringParagraphs(text) {
 			paragraph++
 			clauses := strings.FieldsFunc(block.text, func(r rune) bool {
@@ -180,6 +209,13 @@ func (m *ProxyHiringMatcher) findHits(messages []proxyHiringMessage) (authored, 
 			if reportEnvelope || block.quoted || m.hasLeadIn(ProxyHiringReportIntroCategory, firstClause) {
 				hits = reported
 			}
+			remoteHits := hits
+			if remoteReport {
+				remoteHits = reported
+			}
+			if m.remoteReady {
+				addRemoteHiringTerms(remoteHits, block.text, paragraph, message.id)
+			}
 			for clauseIndex, clause := range clauses {
 				words := proxyHiringWords(clause)
 				for _, phrase := range m.phrases {
@@ -192,7 +228,11 @@ func (m *ProxyHiringMatcher) findHits(messages []proxyHiringMessage) (authored, 
 								label: phrase.label, paragraph: paragraph, clause: clauseIndex,
 								word: wordOffset + i, messageID: message.id,
 							}
-							hits[phrase.category] = append(hits[phrase.category], hit)
+							if strings.HasPrefix(phrase.category, remoteHiringPrefix) {
+								remoteHits[phrase.category] = append(remoteHits[phrase.category], hit)
+							} else {
+								hits[phrase.category] = append(hits[phrase.category], hit)
+							}
 						}
 					}
 				}

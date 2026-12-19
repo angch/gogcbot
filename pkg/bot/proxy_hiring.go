@@ -35,6 +35,13 @@ func (b *Bot) handleProxyHiring(user *db.User, msg *db.Message, original bool) b
 	if !burst.Evidence.Matched() || !slices.Contains(ids, msg.MessageID) {
 		return false
 	}
+	reason := proxyHiringReason
+	if burst.Evidence.RemoteHiringBait {
+		if msg.HasLinks {
+			return false
+		}
+		reason = "Detection trigger (remote_hiring_bait): low-barrier remote offer with short hours, monthly pay, and conflicting location claims"
+	}
 	latestFlag, err := b.db.GetLatestFlaggedPost(msg.ChatID, msg.MessageID)
 	if err != nil {
 		return false
@@ -69,7 +76,7 @@ func (b *Bot) handleProxyHiring(user *db.User, msg *db.Message, original bool) b
 		MinRecentUserID: b.cfg.Detector.ProxyHiring.MinRecentUserID,
 	}) || !b.kickProxyHiringPoster(msg.ChatID, user.UserID) {
 		b.ExecuteActions(msg.ChatID, user, msg, []detector.Action{
-			{Type: detector.ActionFlagMessage, Reason: proxyHiringReason},
+			{Type: detector.ActionFlagMessage, Reason: reason},
 		})
 		return true
 	}
@@ -89,11 +96,11 @@ func (b *Bot) handleProxyHiring(user *db.User, msg *db.Message, original bool) b
 			log.Printf("[Proxy Hiring] Could not resolve the offer review: %v", err)
 		}
 	}
-	flag, err := b.db.CreateResolvedFlaggedPost(msg.ChatID, msg.MessageID, user.UserID, proxyHiringReason, "banned", 0)
+	flag, err := b.db.CreateResolvedFlaggedPost(msg.ChatID, msg.MessageID, user.UserID, reason, "banned", 0)
 	if err != nil {
 		log.Printf("[Proxy Hiring] Could not record the kick-ban: %v", err)
 	}
-	if err := b.sendBanAlert(msg.ChatID, user, msg, proxyHiringReason, flag); err != nil {
+	if err := b.sendBanAlert(msg.ChatID, user, msg, reason, flag); err != nil {
 		log.Printf("[Proxy Hiring] Could not send ban alert: %v", err)
 	}
 	return true
